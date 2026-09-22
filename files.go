@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"html/template"
 	"log"
+	"mime"
 	"net/http"
 	"net/url"
 	"os"
@@ -63,7 +64,7 @@ func (s *fileServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// Single-file mode: the file answers at / and at its own name, nothing else.
 	if s.single != "" {
 		if urlPath == "/" || urlPath == "/"+filepath.Base(s.single) {
-			http.ServeFile(w, r, s.single)
+			serveFile(w, r, s.single)
 			return
 		}
 		http.NotFound(w, r)
@@ -95,7 +96,7 @@ func (s *fileServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.NotFound(w, r)
 			return
 		}
-		http.ServeFile(w, r, real)
+		serveFile(w, r, real)
 		return
 	}
 
@@ -169,6 +170,40 @@ func (s *fileServer) listing(w http.ResponseWriter, r *http.Request, dir, urlPat
 	if err := tmpl.Execute(w, data); err != nil {
 		log.Printf("render %s: %v", urlPath, err)
 	}
+}
+
+// serveFile hands out a file, except that a browser opening an audio or video
+// file directly gets a small player page instead. Not every browser will play
+// every format as a page of its own (Firefox, and so Zen, downloads WAV), but
+// they all play it in an <audio> element, which fetches this same URL with
+// Sec-Fetch-Dest: audio and so gets the raw bytes.
+func serveFile(w http.ResponseWriter, r *http.Request, name string) {
+	kind, _, _ := strings.Cut(mime.TypeByExtension(filepath.Ext(name)), "/")
+	if kind == "audio" || kind == "video" {
+		// One URL, two bodies: keep shared caches (Cloudflare) out of it and
+		// tell the browser's own cache what the choice depends on.
+		w.Header().Set("Cache-Control", "private")
+		w.Header().Add("Vary", "Sec-Fetch-Dest")
+		if r.Header.Get("Sec-Fetch-Dest") == "document" {
+			data := player{
+				Name:  filepath.Base(name),
+				Src:   "./" + url.PathEscape(filepath.Base(name)),
+				Video: kind == "video",
+			}
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			if err := playerTmpl.Execute(w, data); err != nil {
+				log.Printf("render player %s: %v", name, err)
+			}
+			return
+		}
+	}
+	http.ServeFile(w, r, name)
+}
+
+type player struct {
+	Name  string
+	Src   string
+	Video bool
 }
 
 type item struct {
@@ -268,5 +303,27 @@ var tmpl = template.Must(template.New("listing").Parse(`<!doctype html>
       </tbody>
     </table>
   {{end}}
+</main>
+`))
+
+var playerTmpl = template.Must(template.New("player").Parse(`<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{.Name}}</title>
+<style>
+  :root { color-scheme: light dark; --fg:#1a1a1a; --bg:#fbfbfa; }
+  @media (prefers-color-scheme: dark) {
+    :root { --fg:#e8e6e3; --bg:#1c1c1a; }
+  }
+  body { margin:0; min-height:100vh; display:grid; place-items:center; background:var(--bg); color:var(--fg);
+         font:14px/1.6 ui-monospace, SFMono-Regular, Menlo, monospace; }
+  main { display:grid; justify-items:center; gap:1.25rem; padding:1.5rem; width:100%; box-sizing:border-box; }
+  h1 { font-size:1rem; font-weight:600; margin:0; word-break:break-all; text-align:center; }
+  audio { width:min(32rem, 100%); }
+  video { max-width:100%; max-height:80vh; }
+</style>
+<main>
+  <h1>{{.Name}}</h1>
+  {{if .Video}}<video controls autoplay src="{{.Src}}"></video>{{else}}<audio controls autoplay src="{{.Src}}"></audio>{{end}}
 </main>
 `))
