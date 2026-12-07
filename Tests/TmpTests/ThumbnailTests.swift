@@ -10,7 +10,11 @@ import Testing
     let rep = try #require(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 64, pixelsHigh: 64,
                                             bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
                                             colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
-    for x in 0..<64 { for y in 0..<64 { rep.setColor(.red, atX: x, y: y) } }
+    NSGraphicsContext.saveGraphicsState()
+    NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+    NSColor.red.setFill()
+    NSRect(x: 0, y: 0, width: 64, height: 64).fill()
+    NSGraphicsContext.restoreGraphicsState()
     try #require(rep.representation(using: .png, properties: [:])).write(to: png)
 
     let size = CGSize(width: 34, height: 34)
