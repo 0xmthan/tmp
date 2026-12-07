@@ -31,11 +31,13 @@ jobs:
         run: brew install cloudflared
 
       - uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: false
 
       - name: Build the DMG
         run: make dmg
 
-      - uses: actions/upload-artifact@v5
+      - uses: actions/upload-artifact@v6
         if: github.ref_type != 'tag'
         with:
           name: tmp-${{ steps.version.outputs.version }}-dmg
