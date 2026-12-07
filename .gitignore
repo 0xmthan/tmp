@@ -1,6 +1,5 @@
 .env
 /tmp
-/www/
 .DS_Store
-/mac/.build/
-/mac/build/
+/.build/
+/build/

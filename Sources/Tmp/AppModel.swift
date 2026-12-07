@@ -369,7 +369,7 @@ final class AppModel {
             server?.stop()
             server = nil
             if case .posix(.EADDRINUSE) = error {
-                serverError = "Port \(Self.port) is already in use. Is the tmp CLI still running?"
+                serverError = "Port \(Self.port) is already in use. Is another copy of tmp running?"
             } else {
                 serverError = "Local server stopped: \(error.localizedDescription)"
             }
