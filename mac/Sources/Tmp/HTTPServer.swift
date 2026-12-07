@@ -52,11 +52,12 @@ final class HTTPServer: @unchecked Sendable {
         set { lock.withLock { _handler = newValue } }
     }
 
-    /// Listens on the loopback interface only: the tunnel is the one way in.
-    init(port: UInt16, handler: @escaping Handler,
+    /// Listens on loopback only (the tunnel is the one way in), unless `lan`
+    /// is set, when other devices on the local network can connect too.
+    init(port: UInt16, lan: Bool = false, handler: @escaping Handler,
          onRequest: @escaping @Sendable (HTTPRequest, Int) -> Void) throws {
         let params = NWParameters.tcp
-        params.requiredInterfaceType = .loopback
+        if !lan { params.requiredInterfaceType = .loopback }
         params.allowLocalEndpointReuse = true
         guard let nwPort = NWEndpoint.Port(rawValue: port) else { throw POSIXError(.EINVAL) }
         listener = try NWListener(using: params, on: nwPort)
@@ -74,6 +75,16 @@ final class HTTPServer: @unchecked Sendable {
     }
 
     func stop() { listener.cancel() }
+
+    /// Stops listening and returns once the port is free to bind again.
+    func stopAndWait() async {
+        await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+            listener.stateUpdateHandler = { state in
+                if case .cancelled = state { done.resume() }
+            }
+            listener.cancel()
+        }
+    }
 
     fileprivate func respond(to request: HTTPRequest) -> HTTPResponse {
         let response = handler(request)

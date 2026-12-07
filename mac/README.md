@@ -2,7 +2,7 @@
 
 A menu bar app that puts files and folders from this Mac online at
 `tmp.mthan.dev` (or a throwaway `*.trycloudflare.com` URL) through a
-Cloudflare tunnel. A Swift rewrite of the Go `tmp` CLI in the repo root.
+Cloudflare tunnel, or just to devices on the same Wi-Fi. A Swift rewrite of the Go `tmp` CLI in the repo root.
 
 ```
 make run     # build build/tmp.app (bundling your Homebrew cloudflared) and open it
@@ -12,11 +12,18 @@ swift test   # server tests: real HTTP over a spare port, via curl
 
 ## How it fits together
 
-- **`TmpApp.swift`**: menu bar icon + popover (NSStatusItem/NSPopover, so the
-  panel centres under the icon). The icon fills in when the tunnel is live.
-- **`Panel.swift`**: the popover UI and its Settings page.
+- **`main.swift`**: starts the app in plain AppKit (no SwiftUI `App`, whose
+  required scene would open as an empty window), plus the menu bar icon and
+  popover (NSStatusItem/NSPopover, so the panel centres under the icon). The
+  icon fills in when live, and takes dropped files.
+- **`Panel.swift`**: the popover UI (status card with the on/off switch, shared
+  and recent lists) and its Settings page.
+- **`Preview.swift`**, **`QRCode.swift`**: QuickLook thumbnails and previews;
+  QR codes for each shared item's link.
 - **`AppModel.swift`**: state, the local server on port 28080, and the
-  `cloudflared` process (started on Go live, killed on quit).
+  `cloudflared` process (started by the switch, killed on quit).
+- **`LocalNetwork.swift`**: this Mac's Wi-Fi/Ethernet address, for Local
+  network mode.
 - **`HTTPServer.swift`**: a small dependency-free HTTP/1.1 server on
   Network.framework, loopback only, one request per connection, files streamed.
 - **`Site.swift`**: what gets served. The top level always lists every
@@ -24,6 +31,17 @@ swift test   # server tests: real HTTP over a spare port, via curl
   byte ranges and the audio/video player page. It hides dotfiles inside shared
   folders and never follows a symlink out of one.
 - **`Keychain.swift`**: the tunnel token, stored in the login Keychain.
+
+## Three ways to go live
+
+Pick one in the status card, then flip the switch:
+
+- **tmp.mthan.dev**: the named Cloudflare tunnel (needs the token, below).
+- **Quick tunnel**: a random `*.trycloudflare.com` URL, no setup.
+- **Local network**: no Cloudflare. The server opens to your network at
+  `http://<this Mac's IP>:28080`, so phones and laptops on the same Wi-Fi can
+  open it (scan the QR code). Switching off makes it loopback-only again.
+  macOS may ask once to allow incoming connections.
 
 ## Setup
 

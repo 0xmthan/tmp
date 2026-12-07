@@ -16,6 +16,8 @@
 	<string>1</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>14.0</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>tmp serves your shared files to devices on your network when you choose Local network.</string>
 	<!-- Menu bar only: no Dock icon, no app menu. -->
 	<key>LSUIElement</key>
 	<true/>

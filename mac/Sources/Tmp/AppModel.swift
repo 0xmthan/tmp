@@ -4,7 +4,7 @@ import Network
 import Observation
 
 enum TunnelMode: String, CaseIterable, Identifiable {
-    case named, quick
+    case named, quick, local
     var id: Self { self }
 }
 
@@ -39,6 +39,8 @@ final class AppModel {
     private(set) var serverError: String?
     private(set) var requests = 0
     private(set) var hasToken = Keychain.token() != nil
+    /// Set while sharing on the local network if the macOS firewall is on.
+    private(set) var firewallOn = false
     var cloudflaredVersion = "checking…"
 
     var mode: TunnelMode {
@@ -96,7 +98,7 @@ final class AppModel {
         recent.removeAll { new.contains($0) }
         saveLists()
         applySite()
-        ensureServer()
+        if server == nil { Task { await ensureServer(lan: false) } }
     }
 
     func remove(_ url: URL) {
@@ -135,21 +137,47 @@ final class AppModel {
 
     // MARK: HTTP server
 
-    /// Starts the listener on the pinned port if it isn't up yet. It stays up
-    /// once started; changing what's exposed just swaps its handler.
-    private func ensureServer() {
-        guard server == nil else { return }
+    /// Whether the running server accepts connections from the local network.
+    @ObservationIgnored private var serverIsLAN = false
+
+    /// Makes sure the listener is up on the pinned port, open to the local
+    /// network or loopback-only as asked; rebinds if it's up the other way.
+    /// Changing what's shared never restarts it, just swaps its handler.
+    /// Returns false (with `serverError` set) if it couldn't listen.
+    @discardableResult
+    private func ensureServer(lan: Bool) async -> Bool {
+        if let current = server, serverIsLAN != lan {
+            server = nil
+            await current.stopAndWait()
+        }
+        if server != nil { return serverError == nil }
+
         serverError = nil
+        let srv: HTTPServer
         do {
-            let srv = try HTTPServer(port: Self.port, handler: currentHandler) { [weak self] _, _ in
+            srv = try HTTPServer(port: Self.port, lan: lan, handler: currentHandler) { [weak self] _, _ in
                 Task { @MainActor in self?.requests += 1 }
-            }
-            server = srv
-            srv.start { [weak self] state in
-                Task { @MainActor in self?.listenerChanged(state) }
             }
         } catch {
             serverError = "Cannot listen on port \(Self.port): \(error.localizedDescription)"
+            return false
+        }
+        server = srv
+        serverIsLAN = lan
+
+        // Wait for the first verdict: listening, or failed.
+        let once = Once()
+        return await withCheckedContinuation { done in
+            srv.start { [weak self] state in
+                Task { @MainActor in
+                    self?.listenerChanged(state)
+                    switch state {
+                    case .ready: if once.fire() { done.resume(returning: true) }
+                    case .failed, .waiting, .cancelled: if once.fire() { done.resume(returning: false) }
+                    default: break
+                    }
+                }
+            }
         }
     }
 
@@ -179,13 +207,23 @@ final class AppModel {
 
     func startTunnel() {
         guard !tunnel.isRunning else { return }
+        tunnel = .starting
+        Task { await start() }
+    }
+
+    private func start() async {
+        if mode == .local {
+            await startLocal()
+            return
+        }
         guard let exe = Cloudflared.executableURL else {
             tunnel = .failed("cloudflared is missing from the app bundle")
             return
         }
-        ensureServer()
-        if let serverError {
-            tunnel = .failed(serverError)
+        let listening = await ensureServer(lan: false)
+        guard tunnel == .starting else { return } // switched off meanwhile
+        guard listening else {
+            tunnel = .failed(serverError ?? "Could not start the local server")
             return
         }
 
@@ -203,6 +241,8 @@ final class AppModel {
             args += ["run"]
         case .quick:
             args += ["--url", origin]
+        case .local:
+            return // handled by startLocal()
         }
 
         let p = Process()
@@ -234,13 +274,37 @@ final class AppModel {
             try p.run()
             process = p
             requests = 0
-            tunnel = .starting
         } catch {
             tunnel = .failed("Could not start cloudflared: \(error.localizedDescription)")
         }
     }
 
+    /// Local network mode: no cloudflared, the server itself opens up to the
+    /// network and devices on the same Wi-Fi use this Mac's address.
+    private func startLocal() async {
+        guard let ip = LocalNetwork.address() else {
+            tunnel = .failed("Not connected to a Wi-Fi or Ethernet network")
+            return
+        }
+        let listening = await ensureServer(lan: true)
+        guard tunnel == .starting else { return }
+        guard listening else {
+            tunnel = .failed(serverError ?? "Could not open the server to the network")
+            await ensureServer(lan: false)
+            return
+        }
+        requests = 0
+        firewallOn = LocalNetwork.firewallEnabled()
+        tunnel = .live(URL(string: "http://\(ip):\(Self.port)/"))
+    }
+
     func stopTunnel() {
+        if serverIsLAN {
+            // Close the network side again; the tunnel origin stays loopback-only.
+            tunnel = .off
+            Task { await ensureServer(lan: false) }
+            return
+        }
         guard let p = process else {
             tunnel = .off
             return
@@ -280,6 +344,7 @@ final class AppModel {
             switch mode {
             case .named: tunnel = .live(URL(string: "https://\(hostname)"))
             case .quick: tunnel = .live(quickURL)
+            case .local: break
             }
         }
     }
@@ -304,5 +369,15 @@ final class AppModel {
     func removeToken() {
         Keychain.setToken(nil)
         hasToken = false
+    }
+}
+
+/// Lets a continuation be resumed exactly once from repeated callbacks.
+@MainActor
+private final class Once {
+    private var done = false
+    func fire() -> Bool {
+        defer { done = true }
+        return !done
     }
 }

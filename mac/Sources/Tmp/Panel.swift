@@ -152,6 +152,23 @@ private struct MainPage: View {
                 .font(.system(size: 11))
                 .foregroundStyle(.red)
                 .fixedSize(horizontal: false, vertical: true)
+        case .live where model.mode == .local && model.firewallOn:
+            VStack(alignment: .leading, spacing: 4) {
+                Text(detailText)
+                    .foregroundStyle(.secondary)
+                HStack(alignment: .top, spacing: 4) {
+                    Image(systemName: "exclamationmark.shield")
+                    Text("Your firewall is on. If other devices can’t connect, allow tmp in Firewall settings.")
+                        .fixedSize(horizontal: false, vertical: true)
+                    Button("Open") {
+                        NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.Network-Settings.extension?Firewall")!)
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(accent)
+                }
+                .foregroundStyle(.orange)
+            }
+            .font(.system(size: 11))
         case .off where model.mode == .named && !model.hasToken:
             HStack(spacing: 4) {
                 Text("Add your tunnel token to go online.")
@@ -172,17 +189,31 @@ private struct MainPage: View {
         let n = model.items.count
         let items = n == 0 ? "Nothing shared yet" : (n == 1 ? "1 item" : "\(n) items")
         switch model.tunnel {
-        case .starting: return "Connecting to Cloudflare…"
+        case .starting: return model.mode == .local ? "Opening to your network…" : "Connecting to Cloudflare…"
         case .live:
             let reqs = model.requests == 1 ? "1 request" : "\(model.requests) requests"
-            return "\(items) · \(reqs)"
+            let scope = model.mode == .local ? " · same network only" : ""
+            return "\(items) · \(reqs)\(scope)"
         default:
+            if model.mode == .local, n > 0 { return "\(items) ready · devices on your network can open it" }
             return n == 0 ? "Add something below, then switch on." : "\(items) ready · switch on to share"
         }
     }
 
     private func label(for mode: TunnelMode) -> String {
-        mode == .named ? model.hostname : "Quick tunnel"
+        switch mode {
+        case .named: model.hostname
+        case .quick: "Quick tunnel"
+        case .local: "Local network"
+        }
+    }
+
+    private var modeIcon: String { model.mode == .local ? "wifi" : "globe" }
+
+    /// Host, plus the port when there is one (local network addresses).
+    private func displayHost(_ url: URL) -> String {
+        guard let host = url.host() else { return url.absoluteString }
+        return url.port.map { "\(host):\($0)" } ?? host
     }
 
     /// The tunnel to use. While running it's locked and shows the real host,
@@ -191,8 +222,8 @@ private struct MainPage: View {
     @ViewBuilder private var domainPicker: some View {
         if model.tunnel.isRunning {
             HStack(spacing: 4) {
-                Image(systemName: "globe").foregroundStyle(.secondary)
-                Text(model.publicURL?.host() ?? label(for: model.mode))
+                Image(systemName: modeIcon).foregroundStyle(.secondary)
+                Text(model.publicURL.map(displayHost) ?? label(for: model.mode))
                     .lineLimit(1)
                     .truncationMode(.middle)
             }
@@ -207,7 +238,7 @@ private struct MainPage: View {
                 .pickerStyle(.inline)
             } label: {
                 HStack(spacing: 4) {
-                    Image(systemName: "globe").foregroundStyle(.secondary)
+                    Image(systemName: modeIcon).foregroundStyle(.secondary)
                     // The menu sizes itself to its label, so cap the text here.
                     Text(middleTruncated(label(for: model.mode), max: 30))
                     Image(systemName: "chevron.up.chevron.down")
