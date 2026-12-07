@@ -19,20 +19,40 @@ struct TmpApp: App {
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    private let model = AppModel()
     private var statusItem: NSStatusItem!
     private let popover = NSPopover()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         popover.behavior = .transient // closes when you click anywhere else
         popover.animates = true
-        popover.contentViewController = NSHostingController(rootView: Panel())
+        popover.contentViewController = NSHostingController(rootView: Panel(model: model))
 
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         if let button = statusItem.button {
-            button.image = NSImage(systemSymbolName: "cloud", accessibilityDescription: "tmp")
             button.action = #selector(togglePopover)
             button.target = self
         }
+        model.onStatusChange = { [weak self] in self?.updateIcon() }
+        updateIcon()
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        model.shutdown()
+    }
+
+    /// Outline cloud when idle, filled when live, warning when something broke.
+    private func updateIcon() {
+        let name = switch model.tunnel {
+        case .off: "cloud"
+        case .starting: "icloud.and.arrow.up"
+        case .live: "cloud.fill"
+        case .failed: "exclamationmark.icloud"
+        }
+        let image = NSImage(systemSymbolName: name, accessibilityDescription: "tmp")
+            ?? NSImage(systemSymbolName: "cloud", accessibilityDescription: "tmp")
+        image?.isTemplate = true
+        statusItem.button?.image = image
     }
 
     @objc private func togglePopover() {
