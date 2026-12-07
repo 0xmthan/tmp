@@ -51,6 +51,9 @@ final class AppModel {
     /// Set while sharing on the local network if the macOS firewall is on.
     private(set) var firewallOn = false
     var cloudflaredVersion = "checking…"
+    /// Newer releases on GitHub. Started by the app delegate, not here, so
+    /// tests that make a model don't call GitHub.
+    let updates = Updates()
 
     var mode: TunnelMode {
         didSet { defaults.set(mode.rawValue, forKey: "mode") }

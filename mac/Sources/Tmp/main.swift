@@ -45,6 +45,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSDr
         }
         model.onStatusChange = { [weak self] in self?.updateIcon() }
         updateIcon()
+        model.updates.start()
     }
 
     /// Never shown (no menu bar of our own), but it's what makes ⌘C/⌘V/⌘A/⌘Z

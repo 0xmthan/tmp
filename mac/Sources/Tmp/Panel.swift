@@ -504,15 +504,16 @@ private struct MainPage: View {
 
 // MARK: - Top bar
 
-/// Name, pin, and the Activity and Settings buttons, on every page. Those two
-/// light up while their page is open, and clicking one again goes back.
+/// Name (links to GitHub), an Update button when a newer release is out, pin,
+/// and the Activity and Settings buttons, on every page. Those two light up
+/// while their page is open, and clicking one again goes back.
 private struct TopBar: View {
     @Bindable var model: AppModel
     @Binding var page: Panel.Page
 
     var body: some View {
         HStack(spacing: 6) {
-            Button { page = .main } label: {
+            Link(destination: Updates.repoURL) {
                 HStack(spacing: 6) {
                     Image(nsImage: MenuBarIcon.live)
                         .renderingMode(.template)
@@ -525,7 +526,20 @@ private struct TopBar: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .help("tmp on GitHub")
             Spacer()
+            if let update = model.updates.available {
+                Link(destination: update.url) {
+                    Text("Update \(update.version)")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(Capsule().fill(accent))
+                }
+                .buttonStyle(.plain)
+                .help("A newer tmp is out: open the release on GitHub")
+            }
             PinToggle(pinned: $model.pinned)
             HeaderIcon(systemName: "waveform.path.ecg", help: "Activity: who's getting what",
                        active: page == .activity) { toggle(.activity) }
@@ -544,6 +558,44 @@ private struct TopBar: View {
 
     private func toggle(_ target: Panel.Page) {
         page = page == target ? .main : target
+    }
+}
+
+// MARK: - Updates
+
+/// "Version 0.1.0", what the last check found, and a button to check now.
+private struct UpdateRow: View {
+    let updates: Updates
+
+    var body: some View {
+        HStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Version \(updates.current)")
+                status.font(.system(size: 11))
+            }
+            Spacer()
+            Button("Check for updates", action: updates.check)
+                .controlSize(.small)
+                .disabled(updates.state == .checking)
+        }
+    }
+
+    @ViewBuilder private var status: some View {
+        switch updates.state {
+        case .idle:
+            Text(" ").foregroundStyle(.secondary)
+        case .checking:
+            Text("Checking…").foregroundStyle(.secondary)
+        case .upToDate:
+            Text("Up to date").foregroundStyle(.secondary)
+        case let .available(version, url):
+            Link("\(version) is out: get it", destination: url).foregroundStyle(accent)
+        case let .failed(reason):
+            HStack(spacing: 4) {
+                Text(reason).foregroundStyle(.secondary)
+                Link("Releases", destination: Updates.releasesURL).foregroundStyle(accent)
+            }
+        }
     }
 }
 
@@ -623,10 +675,12 @@ private struct SettingsPage: View {
                                 .foregroundStyle(.red)
                                 .padding(.horizontal, 6)
                         }
+                        UpdateRow(updates: model.updates)
+                            .padding(.horizontal, 6)
                     }
 
                     VStack(spacing: 6) {
-                        Link(destination: URL(string: "https://github.com/0xmthan/tmp")!) {
+                        Link(destination: Updates.repoURL) {
                             HStack(spacing: 4) {
                                 Image(systemName: "chevron.left.forwardslash.chevron.right")
                                 Text("tmp on GitHub")

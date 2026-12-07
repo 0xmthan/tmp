@@ -83,3 +83,9 @@ login item points at `/Applications/tmp.app` rather than a build folder.
 - Proper signing/notarisation (would end the Keychain and firewall prompts
   after each rebuild)
 - Universal (Intel) build: the bundled cloudflared is Homebrew's arm64 binary
+
+## License
+
+MIT ([LICENSE](../LICENSE)). The bundled `cloudflared` is Apache-2.0
+([licenses/cloudflared-LICENSE](licenses/cloudflared-LICENSE)); `make app`
+copies both licenses into `Contents/Resources`.

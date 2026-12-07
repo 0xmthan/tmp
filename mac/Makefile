@@ -12,6 +12,8 @@ app: AppIcon.icns
 	cp -L $(CLOUDFLARED) $(APP)/Contents/Helpers/cloudflared
 	cp Info.plist $(APP)/Contents/Info.plist
 	cp AppIcon.icns $(APP)/Contents/Resources/AppIcon.icns
+	cp ../LICENSE $(APP)/Contents/Resources/LICENSE
+	cp licenses/cloudflared-LICENSE $(APP)/Contents/Resources/cloudflared-LICENSE
 	codesign --force --sign - $(APP)/Contents/Helpers/cloudflared
 	codesign --force --sign - $(APP)
 
