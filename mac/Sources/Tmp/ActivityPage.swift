@@ -1,12 +1,14 @@
 import AppKit
 import SwiftUI
 
-/// Who's getting what: live counters, then every request (newest first) with
-/// its progress; click one for the full details.
+/// Who's getting what: live counters, then one row per visitor (IP), most
+/// recently active first. Click a visitor for their requests, and a request
+/// for its full details.
 struct ActivityPage: View {
     @Bindable var model: AppModel
     let close: () -> Void
     @State private var expanded: UUID?
+    @State private var openVisitor: String?
     @State private var filesOnly = false
 
     private var shown: [RequestLog] {
@@ -26,19 +28,47 @@ struct ActivityPage: View {
             } else {
                 ScrollView {
                     LazyVStack(spacing: 2) {
-                        ForEach(shown) { log in
-                            ActivityRow(log: log, expanded: expanded == log.id)
+                        ForEach(visitors) { visitor in
+                            VisitorRow(visitor: visitor, open: openVisitor == visitor.id)
                                 .onTapGesture {
                                     withAnimation(.easeOut(duration: 0.15)) {
-                                        expanded = expanded == log.id ? nil : log.id
+                                        openVisitor = openVisitor == visitor.id ? nil : visitor.id
                                     }
                                 }
+                            if openVisitor == visitor.id {
+                                VStack(spacing: 2) {
+                                    ForEach(visitor.logs) { log in
+                                        ActivityRow(log: log, expanded: expanded == log.id, inGroup: true)
+                                            .onTapGesture {
+                                                withAnimation(.easeOut(duration: 0.15)) {
+                                                    expanded = expanded == log.id ? nil : log.id
+                                                }
+                                            }
+                                    }
+                                }
+                                .padding(.leading, 18)
+                                .padding(.bottom, 6)
+                                .overlay(alignment: .leading) {
+                                    Rectangle().fill(Color.primary.opacity(0.1)).frame(width: 1).padding(.leading, 23)
+                                }
+                                .transition(.opacity)
+                            }
                         }
                     }
                     .padding(8)
                 }
             }
         }
+    }
+
+    /// Requests grouped by IP, busiest-right-now first, then most recent.
+    private var visitors: [Visitor] {
+        Dictionary(grouping: shown, by: \.client)
+            .map { Visitor(id: $0.key, logs: $0.value.sorted { $0.date > $1.date }) }
+            .sorted {
+                if $0.isActive != $1.isActive { return $0.isActive }
+                return $0.lastSeen > $1.lastSeen
+            }
     }
 
     private var header: some View {
@@ -122,6 +152,8 @@ private struct StatTile: View {
 private struct ActivityRow: View {
     let log: RequestLog
     let expanded: Bool
+    /// Inside a visitor group the who/where line is already in the group header.
+    var inGroup = false
     @State private var hover = false
 
     var body: some View {
@@ -148,11 +180,13 @@ private struct ActivityRow: View {
                                 .foregroundStyle(.tertiary)
                         }
                     }
-                    Text(who)
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
+                    if !inGroup {
+                        Text(who)
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
                     if log.method != "HEAD", log.reach != nil {
                         progress
                     } else {
@@ -229,6 +263,104 @@ private struct ActivityRow: View {
         case .stopped:
             return "Stopped at \(pct) of \(size)"
         }
+    }
+}
+
+// MARK: - Visitor
+
+/// Everything one IP asked for, newest first.
+private struct Visitor: Identifiable {
+    let id: String // the IP
+    let logs: [RequestLog]
+
+    var latest: RequestLog { logs[0] }
+    var lastSeen: Date { latest.date }
+    var isActive: Bool { logs.contains { $0.state == .active } }
+    var sent: UInt64 { logs.reduce(0) { $0 + $1.sent } }
+    var files: Int { Set(logs.filter { $0.fileSize != nil }.map(\.path)).count }
+    var isLikelyBot: Bool { logs.contains(where: \.isLikelyBot) }
+    var isKnownBot: Bool { logs.allSatisfy(\.isKnownBot) }
+
+    /// "Safari on iPhone", or "Safari on iPhone +1" when several clients share the IP.
+    var clients: String {
+        var seen: [String] = []
+        for log in logs where !seen.contains(log.agent.summary) { seen.append(log.agent.summary) }
+        return seen.count > 1 ? "\(seen[0]) +\(seen.count - 1)" : seen[0]
+    }
+
+    var route: String {
+        switch latest.route {
+        case .cloudflare(let colo?): "via Cloudflare \(colo)"
+        case .cloudflare(nil): "via Cloudflare"
+        case .localNetwork: "local network"
+        case .thisMac: "this Mac"
+        }
+    }
+}
+
+private struct VisitorRow: View {
+    let visitor: Visitor
+    let open: Bool
+    @State private var hover = false
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 10) {
+            DeviceIcon(device: visitor.latest.agent.device, active: visitor.isActive)
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 6) {
+                    if let c = visitor.latest.country { Text(flag(c)) }
+                    Text(visitor.id)
+                        .font(.system(size: 13, weight: .semibold).monospacedDigit())
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .textSelection(.enabled)
+                    if visitor.isLikelyBot {
+                        Tag(text: "Likely bot", color: .orange)
+                    } else if visitor.isKnownBot {
+                        Tag(text: "Bot", color: .secondary)
+                    }
+                    Spacer(minLength: 0)
+                    TimelineView(.periodic(from: .now, by: 5)) { _ in
+                        Text(ago(visitor.lastSeen))
+                            .font(.system(size: 10).monospacedDigit())
+                            .foregroundStyle(.tertiary)
+                    }
+                }
+                Text("\(visitor.clients) · \(visitor.route)")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                HStack(spacing: 4) {
+                    Text(summary)
+                    if visitor.isActive {
+                        Text("· downloading").foregroundStyle(accent)
+                    }
+                    Spacer(minLength: 0)
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 9, weight: .semibold))
+                        .rotationEffect(.degrees(open ? 90 : 0))
+                }
+                .font(.system(size: 10))
+                .foregroundStyle(.tertiary)
+            }
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 7)
+        .background(
+            RoundedRectangle(cornerRadius: 9)
+                .fill(open ? Color.primary.opacity(0.07) : (hover ? Color.primary.opacity(0.045) : .clear))
+        )
+        .contentShape(Rectangle())
+        .onHover { hover = $0 }
+    }
+
+    private var summary: String {
+        let n = visitor.logs.count
+        var parts = [n == 1 ? "1 request" : "\(n) requests"]
+        let f = visitor.files
+        if f > 0 { parts.append(f == 1 ? "1 file" : "\(f) files") }
+        if visitor.sent > 0 { parts.append(humanSize(Int64(visitor.sent))) }
+        return parts.joined(separator: " · ")
     }
 }
 
