@@ -202,7 +202,6 @@ private struct MainPage: View {
             SectionHeading(title: "TUNNEL", detail: nil, color: .secondary)
             tunnelRow
             goLiveButton
-            Row(dot: .teal, caption: "bundled", title: "cloudflared", subtitle: model.cloudflaredVersion)
         }
     }
 
@@ -340,6 +339,16 @@ private struct SettingsPage: View {
                         Toggle("Show dotfiles in listings", isOn: $model.showHidden)
                             .padding(.horizontal, 6)
                     }
+
+
+                    HStack(spacing: 4) {
+                        Image(systemName: "shippingbox")
+                        Text("cloudflared \(model.cloudflaredVersion) · bundled")
+                    }
+                    .font(.system(size: 11))
+                    .foregroundStyle(.tertiary)
+                    .frame(maxWidth: .infinity)
+                    .padding(.top, 8)
                 }
                 .padding(14)
             }

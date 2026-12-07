@@ -18,7 +18,7 @@ struct TmpApp: App {
 }
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSDraggingDestination {
     private let model = AppModel()
     private var statusItem: NSStatusItem!
     private let popover = NSPopover()
@@ -33,6 +33,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             button.action = #selector(togglePopover)
             button.target = self
         }
+        // The popover closes as soon as you click into Finder, so the icon
+        // itself takes drops: hovering a file over it opens the panel, and
+        // dropping on it exposes the file straight away. A status item's
+        // window passes drag events to its delegate.
+        statusItem.button?.window?.registerForDraggedTypes([.fileURL])
+        statusItem.button?.window?.delegate = self
+
         model.onStatusChange = { [weak self] in self?.updateIcon() }
         updateIcon()
     }
@@ -53,6 +60,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             ?? NSImage(systemSymbolName: "cloud", accessibilityDescription: "tmp")
         image?.isTemplate = true
         statusItem.button?.image = image
+    }
+
+    // MARK: Drops on the menu bar icon
+
+    func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        guard fileURL(from: sender) != nil else { return [] }
+        showPopover()
+        return .copy
+    }
+
+    func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        fileURL(from: sender) != nil ? .copy : []
+    }
+
+    func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        guard let url = fileURL(from: sender) else { return false }
+        model.expose(url)
+        showPopover()
+        return true
+    }
+
+    private func fileURL(from info: NSDraggingInfo) -> URL? {
+        info.draggingPasteboard.readObjects(forClasses: [NSURL.self],
+                                            options: [.urlReadingFileURLsOnly: true])?.first as? URL
+    }
+
+    // MARK: Popover
+
+    private func showPopover() {
+        guard let button = statusItem.button, !popover.isShown else { return }
+        popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
     }
 
     @objc private func togglePopover() {
