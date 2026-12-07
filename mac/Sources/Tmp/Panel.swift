@@ -36,48 +36,148 @@ private struct MainPage: View {
     let openSettings: () -> Void
     @State private var dropHover = false
     @State private var copied = false
+    @State private var qr: QRTarget?
+    @State private var expanded: URL?
 
     var body: some View {
         VStack(spacing: 0) {
-            header
-            Divider().opacity(0.5)
+            topBar
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
-                    exposingSection
-                    tunnelSection
+                    statusCard
+                    sharedSection
                     if !model.recent.isEmpty { recentSection }
                 }
-                .padding(14)
+                .padding(.horizontal, 14)
+                .padding(.top, 4)
+                .padding(.bottom, 14)
             }
         }
+        .overlay {
+            if let qr {
+                QRCard(target: qr) { self.qr = nil }
+                    .transition(.opacity)
+            }
+        }
+        .animation(.easeOut(duration: 0.15), value: qr)
+        .onChange(of: model.publicURL) { if $1 == nil { qr = nil } }
     }
 
-    // MARK: Header
+    // MARK: Top bar
 
-    private var header: some View {
+    private var topBar: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "cloud.fill")
+                .font(.system(size: 13))
+                .foregroundStyle(accent)
+            Text("tmp")
+                .font(.system(size: 15, weight: .bold))
+            Spacer()
+            HeaderIcon(systemName: "gearshape", help: "Settings", action: openSettings)
+            HeaderIcon(systemName: "power", help: "Quit tmp") { NSApplication.shared.terminate(nil) }
+        }
+        .padding(.leading, 18)
+        .padding(.trailing, 10)
+        .padding(.vertical, 10)
+    }
+
+    // MARK: Status card
+
+    private var isLive: Bool { model.publicURL != nil }
+
+    private var statusCard: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                domainPicker
+            HStack(spacing: 8) {
+                StatusDot(color: statusColor, busy: model.tunnel == .starting)
+                Text(statusTitle)
+                    .font(.system(size: 15, weight: .semibold))
                 Spacer()
-                moreMenu
+                Toggle("Online", isOn: Binding(
+                    get: { model.tunnel.isRunning },
+                    set: { $0 ? model.startTunnel() : model.stopTunnel() }
+                ))
+                .toggleStyle(.switch)
+                .tint(.green)
+                .labelsHidden()
+                .help(model.tunnel.isRunning ? "Take everything offline" : "Put everything online")
             }
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text("tmp")
-                Text(status.word).foregroundStyle(status.color)
+
+            HStack(spacing: 4) {
+                domainPicker
+                if let url = model.publicURL {
+                    CardIcon(systemName: copied ? "checkmark" : "doc.on.doc", help: "Copy link") { copy(url) }
+                    CardIcon(systemName: "qrcode", help: "Show QR code") {
+                        qr = QRTarget(title: "Everything shared", url: url)
+                    }
+                    CardIcon(systemName: "safari", help: "Open in browser") { NSWorkspace.shared.open(url) }
+                }
             }
-            .font(.system(size: 34, weight: .bold))
+
+            statusDetail
         }
-        .padding(.horizontal, 20)
-        .padding(.top, 14)
-        .padding(.bottom, 12)
+        .padding(14)
+        .background(
+            RoundedRectangle(cornerRadius: 14)
+                .fill(isLive ? Color.green.opacity(0.08) : Color.primary.opacity(0.045))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 14)
+                .strokeBorder(isLive ? Color.green.opacity(0.35) : Color.primary.opacity(0.08))
+        )
+        .animation(.easeOut(duration: 0.2), value: model.tunnel)
     }
 
-    private var status: (word: String, color: Color) {
+    private var statusTitle: String {
         switch model.tunnel {
-        case .live: ("live", .green)
-        case .starting: ("starting", .orange)
-        case .failed: ("error", .red)
-        case .off: model.target == nil ? ("idle", Color.red.opacity(0.85)) : ("ready", accent)
+        case .off: "Offline"
+        case .starting: "Connecting…"
+        case .live: "Live"
+        case .failed: "Couldn’t connect"
+        }
+    }
+
+    private var statusColor: Color {
+        switch model.tunnel {
+        case .off: .secondary
+        case .starting: .orange
+        case .live: .green
+        case .failed: .red
+        }
+    }
+
+    @ViewBuilder private var statusDetail: some View {
+        switch model.tunnel {
+        case .failed(let message):
+            Text(message)
+                .font(.system(size: 11))
+                .foregroundStyle(.red)
+                .fixedSize(horizontal: false, vertical: true)
+        case .off where model.mode == .named && !model.hasToken:
+            HStack(spacing: 4) {
+                Text("Add your tunnel token to go online.")
+                Button("Settings", action: openSettings)
+                    .buttonStyle(.plain)
+                    .foregroundStyle(accent)
+            }
+            .font(.system(size: 11))
+            .foregroundStyle(.secondary)
+        default:
+            Text(detailText)
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private var detailText: String {
+        let n = model.items.count
+        let items = n == 0 ? "Nothing shared yet" : (n == 1 ? "1 item" : "\(n) items")
+        switch model.tunnel {
+        case .starting: return "Connecting to Cloudflare…"
+        case .live:
+            let reqs = model.requests == 1 ? "1 request" : "\(model.requests) requests"
+            return "\(items) · \(reqs)"
+        default:
+            return n == 0 ? "Add something below, then switch on." : "\(items) ready · switch on to share"
         }
     }
 
@@ -85,169 +185,184 @@ private struct MainPage: View {
         mode == .named ? model.hostname : "Quick tunnel"
     }
 
-    private var domainPicker: some View {
-        Menu {
-            Picker("Tunnel", selection: $model.mode) {
-                ForEach(TunnelMode.allCases) { Text(label(for: $0)).tag($0) }
-            }
-            .pickerStyle(.inline)
-        } label: {
+    /// The tunnel to use. While running it's locked and shows the real host,
+    /// shrinking with a middle "…" so long quick-tunnel names can't push the
+    /// panel wider than it is.
+    @ViewBuilder private var domainPicker: some View {
+        if model.tunnel.isRunning {
             HStack(spacing: 4) {
-                Text(label(for: model.mode))
-                Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold))
+                Image(systemName: "globe").foregroundStyle(.secondary)
+                Text(model.publicURL?.host() ?? label(for: model.mode))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
             }
-            .font(.system(size: 13, weight: .semibold))
-            .padding(.horizontal, 12)
-            .frame(height: 28)
-            .background(Capsule().fill(Color.primary.opacity(0.1)))
-            .overlay(Capsule().strokeBorder(Color.primary.opacity(0.12)))
-        }
-        .menuStyle(.button)
-        .buttonStyle(.plain)
-        .menuIndicator(.hidden)
-        .fixedSize()
-        .disabled(model.tunnel.isRunning)
-        .help(model.tunnel.isRunning ? "Stop the tunnel to switch" : "Which tunnel to use")
-    }
-
-    private var moreMenu: some View {
-        Menu {
-            Button("Choose folder or file…", action: choose)
-            if model.target != nil { Button("Stop exposing", action: model.stopExposing) }
-            Divider()
-            Button("Settings…", action: openSettings)
-            Divider()
-            Button("Quit tmp") { NSApplication.shared.terminate(nil) }
-        } label: {
-            Image(systemName: "ellipsis")
-                .font(.system(size: 17, weight: .semibold))
-                .foregroundStyle(.secondary)
-                .frame(width: 28, height: 28)
+            .font(.system(size: 13, weight: .medium).monospaced())
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .help(model.publicURL?.absoluteString ?? "Switch off to change the tunnel")
+        } else {
+            Menu {
+                Picker("Tunnel", selection: $model.mode) {
+                    ForEach(TunnelMode.allCases) { Text(label(for: $0)).tag($0) }
+                }
+                .pickerStyle(.inline)
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "globe").foregroundStyle(.secondary)
+                    // The menu sizes itself to its label, so cap the text here.
+                    Text(middleTruncated(label(for: model.mode), max: 30))
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                }
+                .font(.system(size: 13, weight: .medium).monospaced())
                 .contentShape(Rectangle())
+            }
+            .menuStyle(.button)
+            .buttonStyle(.plain)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .help("Which tunnel to use")
         }
-        .menuStyle(.button)
-        .buttonStyle(.plain)
-        .menuIndicator(.hidden)
-        .fixedSize()
     }
 
-    // MARK: Exposing
+    private func middleTruncated(_ s: String, max: Int) -> String {
+        guard s.count > max else { return s }
+        let half = (max - 1) / 2
+        return s.prefix(half) + "…" + s.suffix(max - 1 - half)
+    }
 
-    private var exposingSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            SectionHeading(title: "EXPOSING",
-                           detail: model.target == nil ? nil : requestsText,
-                           color: accent)
-            if let target = model.target {
-                Row(dot: accent, caption: kind(of: target), title: target.lastPathComponent,
-                    subtitle: target.deletingLastPathComponent().path(percentEncoded: false))
-                    .contextMenu {
-                        Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([target]) }
-                        Button("Stop exposing", action: model.stopExposing)
+    // MARK: Shared
+
+    private var sharedSection: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline) {
+                SectionHeading(title: "Shared", detail: model.items.isEmpty ? nil : "\(model.items.count)")
+                Spacer()
+                if !model.items.isEmpty {
+                    Button("Clear all") {
+                        withAnimation(.easeOut(duration: 0.15)) { model.removeAll() }
                     }
-            } else {
-                dropZone
+                    .buttonStyle(.plain)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .padding(.trailing, 6)
+                    .help("Remove everything from the shared list")
+                }
             }
+            VStack(spacing: 2) {
+                ForEach(model.items, id: \.self) { url in
+                    ItemRow(url: url,
+                            subtitle: subtitle(for: url),
+                            onQR: link(for: url).map { link in { qr = QRTarget(title: url.lastPathComponent, url: link) } },
+                            onRemove: { model.remove(url) })
+                        .contextMenu {
+                            Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+                            if let link = link(for: url) {
+                                Button("Copy Link") { copyString(link.absoluteString) }
+                                Button("Show QR Code") { qr = QRTarget(title: url.lastPathComponent, url: link) }
+                            }
+                            Button("Remove") { model.remove(url) }
+                        }
+                        .onTapGesture {
+                            withAnimation(.easeOut(duration: 0.15)) { expanded = expanded == url ? nil : url }
+                        }
+                    if expanded == url {
+                        ItemPreview(url: url)
+                            .padding(.bottom, 4)
+                            .transition(.opacity)
+                    }
+                }
+            }
+            dropZone(compact: !model.items.isEmpty)
             if let error = model.serverError {
-                Text(error)
-                    .font(.system(size: 12))
+                Label(error, systemImage: "exclamationmark.triangle.fill")
+                    .font(.system(size: 11))
                     .foregroundStyle(.red)
                     .padding(.horizontal, 6)
             }
         }
     }
 
-    private var requestsText: String {
-        model.requests == 1 ? "1 request" : "\(model.requests) requests"
+    private func subtitle(for url: URL) -> String {
+        let folder = url.deletingLastPathComponent().path(percentEncoded: false)
+        let home = FileManager.default.homeDirectoryForCurrentUser.path(percentEncoded: false)
+        let short = folder.hasPrefix(home) ? "~/" + folder.dropFirst(home.count) : folder
+        let trimmed = short.count > 1 && short.hasSuffix("/") ? String(short.dropLast()) : short
+        return kind(of: url) == "folder" ? "Folder · \(trimmed)" : trimmed
     }
 
-    private var dropZone: some View {
+    /// The item's own URL on the live site, e.g. https://tmp.mthan.dev/song.mp3
+    private func link(for url: URL) -> URL? {
+        guard let base = model.publicURL else { return nil }
+        let isDir = kind(of: url) == "folder"
+        return base.appending(path: url.lastPathComponent, directoryHint: isDir ? .isDirectory : .notDirectory)
+    }
+
+    private func dropZone(compact: Bool) -> some View {
         Button(action: choose) {
-            VStack(spacing: 6) {
-                Image(systemName: "arrow.down.doc")
-                    .font(.system(size: 22, weight: .light))
-                Text("Drop a folder or file")
-                    .font(.system(size: 14, weight: .medium))
-                Text("or click to choose")
-                    .font(.system(size: 12))
-                    .foregroundStyle(.secondary)
+            Group {
+                if compact {
+                    Label("Add files or folders", systemImage: "plus")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .padding(.vertical, 8)
+                } else {
+                    VStack(spacing: 6) {
+                        Image(systemName: "square.and.arrow.down")
+                            .font(.system(size: 22, weight: .light))
+                            .foregroundStyle(dropHover ? accent : .secondary)
+                        Text("Drop files or folders")
+                            .font(.system(size: 13, weight: .medium))
+                        Text("or click to choose")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.vertical, 26)
+                }
             }
             .frame(maxWidth: .infinity)
-            .padding(.vertical, 22)
             .background(
-                RoundedRectangle(cornerRadius: 12)
-                    .fill(dropHover ? accent.opacity(0.18) : Color.primary.opacity(0.04))
+                RoundedRectangle(cornerRadius: 10)
+                    .fill(dropHover ? accent.opacity(0.14) : Color.primary.opacity(0.025))
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 12)
-                    .strokeBorder(dropHover ? accent : Color.secondary.opacity(0.4),
-                                  style: StrokeStyle(lineWidth: 1.5, dash: [6, 4]))
+                RoundedRectangle(cornerRadius: 10)
+                    .strokeBorder(dropHover ? accent : Color.primary.opacity(0.15),
+                                  style: StrokeStyle(lineWidth: 1, dash: [5, 4]))
             )
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .onDrop(of: [.fileURL], isTargeted: $dropHover) { providers in
-            guard let provider = providers.first else { return false }
-            _ = provider.loadObject(ofClass: URL.self) { url, _ in
-                if let url { Task { @MainActor in model.expose(url) } }
-            }
-            return true
-        }
-    }
-
-    // MARK: Tunnel
-
-    private var tunnelSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            SectionHeading(title: "TUNNEL", detail: nil, color: .secondary)
-            tunnelRow
-            goLiveButton
-        }
-    }
-
-    @ViewBuilder private var tunnelRow: some View {
-        switch model.tunnel {
-        case .off:
-            Row(dot: .gray, caption: "offline", title: label(for: model.mode),
-                subtitle: model.mode == .named
-                    ? (model.hasToken ? "named tunnel" : "named tunnel · add token in Settings")
-                    : "random *.trycloudflare.com URL")
-        case .starting:
-            Row(dot: .orange, caption: "connecting…", title: label(for: model.mode), subtitle: nil)
-        case .live(let url):
-            Row(dot: .green, caption: copied ? "copied!" : "live · click to copy",
-                title: url?.host() ?? label(for: model.mode),
-                subtitle: model.target == nil ? "nothing exposed yet" : nil)
-                .onTapGesture { copy(url) }
-                .contextMenu {
-                    Button("Copy URL") { copy(url) }
-                    if let url { Button("Open in Browser") { NSWorkspace.shared.open(url) } }
+            for provider in providers {
+                _ = provider.loadObject(ofClass: URL.self) { url, _ in
+                    if let url { Task { @MainActor in model.add([url]) } }
                 }
-        case .failed(let message):
-            Row(dot: .red, caption: "error", title: label(for: model.mode), subtitle: message, wrap: true)
+            }
+            return !providers.isEmpty
         }
     }
 
-    private var goLiveButton: some View {
-        Button(action: model.toggleTunnel) {
-            Text(model.tunnel.isRunning ? "Stop tunnel" : "Go live")
-                .font(.system(size: 14, weight: .semibold))
-                .frame(maxWidth: .infinity)
-                .frame(height: 34)
-                .foregroundStyle(model.tunnel.isRunning ? Color.primary : .white)
-                .background(
-                    Capsule().fill(model.tunnel.isRunning ? Color.primary.opacity(0.1) : accent)
-                )
-                .contentShape(Capsule())
+    // MARK: Recent
+
+    private var recentSection: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            SectionHeading(title: "Recent", detail: nil)
+            VStack(spacing: 2) {
+                ForEach(model.recent, id: \.self) { url in
+                    ItemRow(url: url, subtitle: subtitle(for: url), dimmed: true, onAdd: { model.add([url]) })
+                        .onTapGesture { model.add([url]) }
+                        .help("Share again")
+                }
+            }
         }
-        .buttonStyle(.plain)
-        .padding(.horizontal, 6)
     }
 
-    private func copy(_ url: URL?) {
-        guard let url else { return }
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(url.absoluteString, forType: .string)
+    // MARK: Actions
+
+    private func copy(_ url: URL) {
+        copyString(url.absoluteString)
         copied = true
         Task {
             try? await Task.sleep(for: .seconds(1.5))
@@ -255,28 +370,19 @@ private struct MainPage: View {
         }
     }
 
-    // MARK: Recent
-
-    private var recentSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            SectionHeading(title: "RECENT", detail: nil, color: .secondary)
-            ForEach(model.recent, id: \.self) { url in
-                Row(dot: .brown, caption: kind(of: url), title: url.lastPathComponent, subtitle: nil)
-                    .onTapGesture { model.expose(url) }
-            }
-        }
+    private func copyString(_ s: String) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(s, forType: .string)
     }
-
-    // MARK: Actions
 
     private func choose() {
         let panel = NSOpenPanel()
         panel.canChooseFiles = true
         panel.canChooseDirectories = true
-        panel.allowsMultipleSelection = false
-        panel.prompt = "Expose"
+        panel.allowsMultipleSelection = true
+        panel.prompt = "Share"
         NSApp.activate()
-        if panel.runModal() == .OK, let url = panel.url { model.expose(url) }
+        if panel.runModal() == .OK { model.add(panel.urls) }
     }
 
     private func kind(of url: URL) -> String {
@@ -312,7 +418,7 @@ private struct SettingsPage: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     VStack(alignment: .leading, spacing: 8) {
-                        SectionHeading(title: "NAMED TUNNEL", detail: nil, color: accent)
+                        SectionHeading(title: "Named tunnel")
                         field("Hostname") {
                             TextField("tmp.mthan.dev", text: $model.hostname)
                         }
@@ -335,7 +441,7 @@ private struct SettingsPage: View {
                     }
 
                     VStack(alignment: .leading, spacing: 8) {
-                        SectionHeading(title: "SERVING", detail: nil, color: .secondary)
+                        SectionHeading(title: "Serving")
                         Toggle("Show dotfiles in listings", isOn: $model.showHidden)
                             .padding(.horizontal, 6)
                     }
@@ -374,55 +480,148 @@ private struct SettingsPage: View {
 
 // MARK: - Pieces
 
+private struct HeaderIcon: View {
+    let systemName: String
+    let help: String
+    let action: () -> Void
+    @State private var hover = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: systemName)
+                .font(.system(size: 15, weight: .medium))
+                .foregroundStyle(hover ? .primary : .secondary)
+                .frame(width: 28, height: 28)
+                .background(Circle().fill(hover ? Color.primary.opacity(0.08) : .clear))
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .help(help)
+        .onHover { hover = $0 }
+    }
+}
+
 struct SectionHeading: View {
     let title: String
-    let detail: String?
-    let color: Color
+    var detail: String? = nil
+    var color: Color = .secondary
 
     var body: some View {
         HStack(spacing: 6) {
-            Text(title).foregroundStyle(color)
-            if let detail { Text(detail).foregroundStyle(color.opacity(0.8)).fontWeight(.regular) }
+            Text(title.uppercased())
+                .kerning(0.6)
+            if let detail {
+                Text(detail)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 1)
+                    .background(Capsule().fill(Color.primary.opacity(0.08)))
+            }
         }
-        .font(.system(size: 15, weight: .bold))
+        .font(.system(size: 11, weight: .semibold))
+        .foregroundStyle(color)
         .padding(.horizontal, 6)
     }
 }
 
-struct Row: View {
-    let dot: Color
-    let caption: String
-    let title: String
-    let subtitle: String?
-    var wrap = false
+/// A shared or recent file/folder: thumbnail, name, where it lives, and
+/// actions that appear on hover.
+struct ItemRow: View {
+    let url: URL
+    let subtitle: String
+    var dimmed = false
+    var onQR: (() -> Void)? = nil
+    var onRemove: (() -> Void)? = nil
+    var onAdd: (() -> Void)? = nil
     @State private var hover = false
 
     var body: some View {
-        HStack(alignment: .top, spacing: 12) {
-            Circle().fill(dot).frame(width: 12, height: 12).padding(.top, 4)
+        HStack(spacing: 10) {
+            Thumbnail(url: url, size: CGSize(width: 32, height: 32))
+                .opacity(dimmed ? 0.7 : 1)
             VStack(alignment: .leading, spacing: 1) {
-                Text(caption)
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(.secondary)
-                Text(title)
-                    .font(.system(size: 15))
+                Text(url.lastPathComponent)
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(dimmed ? .secondary : .primary)
                     .lineLimit(1)
                     .truncationMode(.middle)
-                if let subtitle {
-                    Text(subtitle)
-                        .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(wrap ? 4 : 1)
-                        .truncationMode(wrap ? .tail : .head)
-                        .fixedSize(horizontal: false, vertical: wrap)
-                }
+                Text(subtitle)
+                    .font(.system(size: 11))
+                    .foregroundStyle(.tertiary)
+                    .lineLimit(1)
+                    .truncationMode(.head)
             }
             Spacer(minLength: 0)
+            HStack(spacing: 2) {
+                if let onQR { RowIcon(systemName: "qrcode", help: "Show QR code", action: onQR) }
+                if let onAdd { RowIcon(systemName: "plus.circle", help: "Share again", action: onAdd) }
+                if let onRemove { RowIcon(systemName: "xmark", help: "Remove", action: onRemove) }
+            }
+            .opacity(hover ? 1 : 0)
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 6)
-        .background(RoundedRectangle(cornerRadius: 8).fill(hover ? Color.primary.opacity(0.07) : .clear))
+        .padding(.horizontal, 6)
+        .padding(.vertical, 5)
+        .background(RoundedRectangle(cornerRadius: 8).fill(hover ? Color.primary.opacity(0.06) : .clear))
         .contentShape(Rectangle())
         .onHover { hover = $0 }
+    }
+}
+
+private struct RowIcon: View {
+    let systemName: String
+    let help: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: systemName)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(.secondary)
+                .frame(width: 24, height: 24)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(help)
+    }
+}
+
+private struct CardIcon: View {
+    let systemName: String
+    let help: String
+    let action: () -> Void
+    @State private var hover = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: systemName)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(hover ? .primary : .secondary)
+                .frame(width: 26, height: 26)
+                .background(RoundedRectangle(cornerRadius: 6).fill(Color.primary.opacity(hover ? 0.1 : 0.05)))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(help)
+        .onHover { hover = $0 }
+    }
+}
+
+/// A still status light; a small spinner while connecting. No looping
+/// animations: they keep replaying every time the panel opens.
+private struct StatusDot: View {
+    let color: Color
+    let busy: Bool
+
+    var body: some View {
+        Group {
+            if busy {
+                ProgressView().controlSize(.mini)
+            } else {
+                Circle()
+                    .fill(color)
+                    .frame(width: 9, height: 9)
+                    .shadow(color: color.opacity(0.6), radius: color == .green ? 3 : 0)
+            }
+        }
+        .frame(width: 14, height: 14)
     }
 }

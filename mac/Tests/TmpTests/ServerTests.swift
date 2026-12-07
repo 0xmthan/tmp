@@ -68,8 +68,8 @@ struct ServerTests {
     }
 
     @Test func listingHidesDotfilesAndEscapingLinks() throws {
-        try withServer(Site(url: root, showHidden: false)) { port in
-            let r = get(port, "/")
+        try withServer(Site(urls: [root], showHidden: false)) { port in
+            let r = get(port, "/root/")
             #expect(r.status == 200)
             #expect(r.body.contains("a.txt"))
             #expect(r.body.contains("sub/"))
@@ -80,45 +80,45 @@ struct ServerTests {
     }
 
     @Test func hiddenPathsAre404AnywhereInThePath() throws {
-        try withServer(Site(url: root, showHidden: false)) { port in
-            #expect(get(port, "/.secret").status == 404)
-            #expect(get(port, "/.git/config").status == 404)
-            #expect(get(port, "/.git/").status == 404)
+        try withServer(Site(urls: [root], showHidden: false)) { port in
+            #expect(get(port, "/root/.secret").status == 404)
+            #expect(get(port, "/root/.git/config").status == 404)
+            #expect(get(port, "/root/.git/").status == 404)
         }
     }
 
     @Test func cannotLeaveTheRoot() throws {
-        try withServer(Site(url: root, showHidden: false)) { port in
-            #expect(get(port, "/escape/passwords.txt").status == 403)
-            let r = get(port, "/../outside/passwords.txt")
+        try withServer(Site(urls: [root], showHidden: false)) { port in
+            #expect(get(port, "/root/escape/passwords.txt").status == 403)
+            let r = get(port, "/root/../../outside/passwords.txt")
             #expect(r.status == 404)
-            #expect(get(port, "/%2e%2e/outside/passwords.txt").status == 404)
+            #expect(get(port, "/root/%2e%2e/%2e%2e/outside/passwords.txt").status == 404)
             #expect(!r.body.contains("private"))
         }
     }
 
     @Test func servesFilesWithRanges() throws {
-        try withServer(Site(url: root, showHidden: false)) { port in
-            let full = get(port, "/a.txt")
+        try withServer(Site(urls: [root], showHidden: false)) { port in
+            let full = get(port, "/root/a.txt")
             #expect(full.status == 200)
             #expect(full.body == "hello world")
             #expect(full.headers["content-type"] == "text/plain; charset=utf-8")
 
-            let part = get(port, "/a.txt", ["-H", "Range: bytes=0-4"])
+            let part = get(port, "/root/a.txt", ["-H", "Range: bytes=0-4"])
             #expect(part.status == 206)
             #expect(part.body == "hello")
             #expect(part.headers["content-range"] == "bytes 0-4/11")
 
-            let tail = get(port, "/a.txt", ["-H", "Range: bytes=-5"])
+            let tail = get(port, "/root/a.txt", ["-H", "Range: bytes=-5"])
             #expect(tail.body == "world")
 
-            #expect(get(port, "/a.txt", ["-H", "Range: bytes=50-"]).status == 416)
+            #expect(get(port, "/root/a.txt", ["-H", "Range: bytes=50-"]).status == 416)
         }
     }
 
     @Test func headHasLengthButNoBody() throws {
-        try withServer(Site(url: root, showHidden: false)) { port in
-            let r = get(port, "/a.txt", ["-I"])
+        try withServer(Site(urls: [root], showHidden: false)) { port in
+            let r = get(port, "/root/a.txt", ["-I"])
             #expect(r.status == 200)
             #expect(r.headers["content-length"] == "11")
             #expect(r.body.isEmpty)
@@ -126,49 +126,78 @@ struct ServerTests {
     }
 
     @Test func directoryRedirectStaysOnSite() throws {
-        try withServer(Site(url: root, showHidden: false)) { port in
-            let r = get(port, "/sub")
+        try withServer(Site(urls: [root], showHidden: false)) { port in
+            let r = get(port, "/root/sub")
             #expect(r.status == 301)
-            #expect(r.headers["location"] == "/sub/")
-            let evil = get(port, "//evil.com")
+            #expect(r.headers["location"] == "/root/sub/")
+            let evil = get(port, "//root/evil.com")
             #expect(evil.status == 301)
-            #expect(evil.headers["location"] == "/evil.com/")
+            #expect(evil.headers["location"] == "/root/evil.com/")
         }
     }
 
     @Test func namesAreEscapedInListings() throws {
-        try withServer(Site(url: root, showHidden: false)) { port in
-            let r = get(port, "/sub/")
+        try withServer(Site(urls: [root], showHidden: false)) { port in
+            let r = get(port, "/root/sub/")
             #expect(r.body.contains("&lt;b&gt;&amp;.txt"))
             #expect(!r.body.contains("<b>&"))
         }
     }
 
     @Test func playerPagePointsAtTheNameInTheURL() throws {
-        try withServer(Site(url: root, showHidden: false)) { port in
-            let page = get(port, "/link.mp3", ["-H", "Sec-Fetch-Dest: document"])
+        try withServer(Site(urls: [root], showHidden: false)) { port in
+            let page = get(port, "/root/link.mp3", ["-H", "Sec-Fetch-Dest: document"])
             #expect(page.status == 200)
             #expect(page.body.contains(#"src="./link.mp3""#))
             #expect(page.headers["vary"] == "Sec-Fetch-Dest")
 
-            let raw = get(port, "/link.mp3", ["-H", "Sec-Fetch-Dest: audio"])
+            let raw = get(port, "/root/link.mp3", ["-H", "Sec-Fetch-Dest: audio"])
             #expect(raw.body == "mp3")
             #expect(raw.headers["content-type"] == "audio/mpeg")
         }
     }
 
-    @Test func singleFileModeServesOnlyThatFile() throws {
-        try withServer(Site(url: root.appending(path: "a.txt"), showHidden: false)) { port in
-            #expect(get(port, "/").body == "hello world")
+    @Test func oneFileIsListedAloneAtTheTop() throws {
+        try withServer(Site(urls: [root.appending(path: "a.txt")], showHidden: false)) { port in
+            let top = get(port, "/")
+            #expect(top.status == 200)
+            #expect(top.body.contains(#"href="a.txt""#))
+            #expect(!top.body.contains("sub/"))
+            #expect(!top.body.contains(#"href="../""#))
             #expect(get(port, "/a.txt").body == "hello world")
             #expect(get(port, "/sub/").status == 404)
-            #expect(get(port, "/.secret").status == 404)
+            #expect(get(port, "/a.txt/x").status == 404)
+        }
+    }
+
+    @Test func severalItemsShareTheTopLevel() throws {
+        let other = outside.appending(path: "sub")
+        try FileManager.default.createDirectory(at: other, withIntermediateDirectories: true)
+        try "elsewhere".write(to: other.appending(path: "x.txt"), atomically: true, encoding: .utf8)
+        let urls = [root.appending(path: "a.txt"), root.appending(path: "sub"), other, root.appending(path: "gone.txt")]
+        try withServer(Site(urls: urls, showHidden: false)) { port in
+            let top = get(port, "/")
+            #expect(top.body.contains(#"href="a.txt""#))
+            #expect(top.body.contains(#"href="sub/""#))
+            #expect(top.body.contains(#"href="sub%202/""#)) // same name, second folder
+            #expect(!top.body.contains("gone.txt")) // missing files are skipped
+            #expect(get(port, "/sub%202/x.txt").body == "elsewhere")
+            #expect(get(port, "/sub/../a.txt").body == "hello world")
+        }
+    }
+
+    @Test func emptySiteSaysSo() throws {
+        try withServer(Site(urls: [], showHidden: false)) { port in
+            let r = get(port, "/")
+            #expect(r.status == 200)
+            #expect(r.body.contains("Nothing is shared right now."))
+            #expect(get(port, "/anything").status == 404)
         }
     }
 
     @Test func onlyGetAndHead() throws {
-        try withServer(Site(url: root, showHidden: false)) { port in
-            #expect(get(port, "/a.txt", ["-X", "POST"]).status == 405)
+        try withServer(Site(urls: [root], showHidden: false)) { port in
+            #expect(get(port, "/root/a.txt", ["-X", "POST"]).status == 405)
         }
     }
 
@@ -177,10 +206,10 @@ struct ServerTests {
         for i in bytes.indices { bytes[i] = UInt8(truncatingIfNeeded: i &* 31 &+ 7) }
         let big = root.appending(path: "big.bin")
         try Data(bytes).write(to: big)
-        try withServer(Site(url: root, showHidden: false)) { port in
+        try withServer(Site(urls: [root], showHidden: false)) { port in
             let out = root.appending(path: "big.out").path
             let curl = try Process.run(URL(filePath: "/usr/bin/curl"),
-                                       arguments: ["-s", "-o", out, "http://127.0.0.1:\(port)/big.bin"])
+                                       arguments: ["-s", "-o", out, "http://127.0.0.1:\(port)/root/big.bin"])
             curl.waitUntilExit()
             #expect(FileManager.default.contents(atPath: out) == Data(bytes))
         }

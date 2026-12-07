@@ -1,6 +1,6 @@
 # tmp for Mac
 
-A menu bar app that puts a folder or file from this Mac online at
+A menu bar app that puts files and folders from this Mac online at
 `tmp.mthan.dev` (or a throwaway `*.trycloudflare.com` URL) through a
 Cloudflare tunnel. A Swift rewrite of the Go `tmp` CLI in the repo root.
 
@@ -19,9 +19,10 @@ swift test   # server tests: real HTTP over a spare port, via curl
   `cloudflared` process (started on Go live, killed on quit).
 - **`HTTPServer.swift`**: a small dependency-free HTTP/1.1 server on
   Network.framework, loopback only, one request per connection, files streamed.
-- **`Site.swift`**: what gets served: directory listings, single-file mode,
-  byte ranges, and the audio/video player page. It hides dotfiles anywhere in
-  the path and never follows a symlink out of the served folder.
+- **`Site.swift`**: what gets served. The top level always lists every
+  shared file and folder (even just one); folders are browsable below it. Also
+  byte ranges and the audio/video player page. It hides dotfiles inside shared
+  folders and never follows a symlink out of one.
 - **`Keychain.swift`**: the tunnel token, stored in the login Keychain.
 
 ## Setup

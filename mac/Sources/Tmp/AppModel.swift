@@ -22,7 +22,7 @@ enum TunnelState: Equatable {
     }
 }
 
-/// Everything the panel shows and does: what's exposed, the local HTTP server
+/// Everything the panel shows and does: what's shared, the local HTTP server
 /// on the pinned port, and the cloudflared process.
 @MainActor @Observable
 final class AppModel {
@@ -31,7 +31,9 @@ final class AppModel {
 
     // MARK: State
 
-    private(set) var target: URL?
+    /// Files and folders on the shared list. The site's top level lists them
+    /// all, even when there's only one.
+    private(set) var items: [URL] = []
     private(set) var recent: [URL] = []
     private(set) var tunnel: TunnelState = .off { didSet { onStatusChange?() } }
     private(set) var serverError: String?
@@ -48,7 +50,7 @@ final class AppModel {
     var showHidden: Bool {
         didSet {
             defaults.set(showHidden, forKey: "showHidden")
-            if let target { try? applySite(target) }
+            applySite()
         }
     }
 
@@ -67,7 +69,13 @@ final class AppModel {
         mode = TunnelMode(rawValue: defaults.string(forKey: "mode") ?? "") ?? .named
         hostname = defaults.string(forKey: "hostname") ?? "tmp.mthan.dev"
         showHidden = defaults.bool(forKey: "showHidden")
-        recent = (defaults.stringArray(forKey: "recent") ?? [])
+        recent = Self.load("recent", from: defaults)
+        items = Self.load("items", from: defaults)
+        applySite()
+    }
+
+    private static func load(_ key: String, from defaults: UserDefaults) -> [URL] {
+        (defaults.stringArray(forKey: key) ?? [])
             .map { URL(filePath: $0) }
             .filter { FileManager.default.fileExists(atPath: $0.path(percentEncoded: false)) }
     }
@@ -77,50 +85,51 @@ final class AppModel {
         return nil
     }
 
-    // MARK: Exposing
+    // MARK: Sharing
 
-    func expose(_ url: URL) {
-        do {
-            try applySite(url)
-        } catch {
-            serverError = error.localizedDescription
-            return
+    func add(_ urls: [URL]) {
+        let new = urls.filter { url in
+            FileManager.default.fileExists(atPath: url.path(percentEncoded: false)) && !items.contains(url)
         }
-        if let old = target, old != url { remember(old) }
-        recent.removeAll { $0 == url }
-        saveRecent()
-        target = url
-        requests = 0
+        guard !new.isEmpty else { return }
+        items += new
+        recent.removeAll { new.contains($0) }
+        saveLists()
+        applySite()
         ensureServer()
     }
 
-    func stopExposing() {
-        if let target { remember(target) }
-        target = nil
-        setHandler(Site.nothing)
+    func remove(_ url: URL) {
+        items.removeAll { $0 == url }
+        remember(url)
+        applySite()
     }
 
-    private func applySite(_ url: URL) throws {
-        let site = try Site(url: url, showHidden: showHidden)
-        setHandler { site.respond($0) }
+    func removeAll() {
+        for url in items.reversed() { remember(url) }
+        items = []
+        applySite()
     }
 
-    /// What the server answers with; kept here too so a (re)started server picks it up.
-    @ObservationIgnored private var currentHandler: HTTPServer.Handler = Site.nothing
-
-    private func setHandler(_ handler: @escaping HTTPServer.Handler) {
-        currentHandler = handler
-        server?.handler = handler
+    /// Rebuilds what the server answers with from the shared list.
+    private func applySite() {
+        let site = Site(urls: items, showHidden: showHidden)
+        currentHandler = { site.respond($0) }
+        server?.handler = currentHandler
     }
+
+    /// Kept here too so a (re)started server picks it up.
+    @ObservationIgnored private var currentHandler: HTTPServer.Handler = { _ in .text(404, "not found") }
 
     private func remember(_ url: URL) {
         recent.removeAll { $0 == url }
         recent.insert(url, at: 0)
         recent = Array(recent.prefix(6))
-        saveRecent()
+        saveLists()
     }
 
-    private func saveRecent() {
+    private func saveLists() {
+        defaults.set(items.map { $0.path(percentEncoded: false) }, forKey: "items")
         defaults.set(recent.map { $0.path(percentEncoded: false) }, forKey: "recent")
     }
 
@@ -224,6 +233,7 @@ final class AppModel {
         do {
             try p.run()
             process = p
+            requests = 0
             tunnel = .starting
         } catch {
             tunnel = .failed("Could not start cloudflared: \(error.localizedDescription)")

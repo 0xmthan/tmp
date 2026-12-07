@@ -1,37 +1,46 @@
 import Foundation
 import UniformTypeIdentifiers
 
-/// What the HTTP server hands out: a browsable directory or one single file.
-/// A port of the Go files.go, built to sit behind a public tunnel: it hides
-/// dotfiles (anywhere in the path, not just the last part) and never follows a
-/// symlink out of the served root.
+/// What the HTTP server hands out: a top-level listing of every shared file
+/// and folder (even when there's just one), with folders browsable below it.
+/// Built to sit behind a public tunnel: it hides dotfiles inside shared folders
+/// (anywhere in the path) and never follows a symlink out of a shared folder.
 struct Site: Sendable {
-    let root: String // resolved directory that bounds every request
-    let single: String? // when set, the only file handed out
-    let showHidden: Bool
-
-    struct Unservable: LocalizedError {
-        let path: String
-        var errorDescription: String? { "Cannot serve \(path)" }
+    struct Item: Sendable {
+        let name: String // the name it's listed and linked under
+        let real: String // resolved path on disk
+        let isDir: Bool
     }
 
-    init(url: URL, showHidden: Bool) throws {
-        guard let real = realPath(url.path(percentEncoded: false)) else { throw Unservable(path: url.path) }
-        var isDir: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: real, isDirectory: &isDir) else { throw Unservable(path: url.path) }
-        if isDir.boolValue {
-            root = real
-            single = nil
-        } else {
-            root = (real as NSString).deletingLastPathComponent
-            single = real
+    let items: [Item]
+    let showHidden: Bool
+
+    /// Items that no longer exist are skipped. Two items with the same name get
+    /// " 2", " 3"… so each has its own URL.
+    init(urls: [URL], showHidden: Bool) {
+        var items: [Item] = []
+        var used = Set<String>()
+        for url in urls {
+            guard let real = realPath(url.path(percentEncoded: false)) else { continue }
+            var isDir: ObjCBool = false
+            guard FileManager.default.fileExists(atPath: real, isDirectory: &isDir) else { continue }
+            let name = Self.unique(url.lastPathComponent, in: used)
+            used.insert(name)
+            items.append(Item(name: name, real: real, isDir: isDir.boolValue))
         }
+        self.items = items
         self.showHidden = showHidden
     }
 
-    /// Answer for when nothing is exposed but the tunnel is up.
-    static let nothing: HTTPServer.Handler = { _ in
-        .html(page(title: "tmp", body: #"<p class="empty">Nothing is exposed right now.</p>"#), status: 404)
+    private static func unique(_ name: String, in used: Set<String>) -> String {
+        guard used.contains(name) else { return name }
+        let ext = (name as NSString).pathExtension
+        let stem = (name as NSString).deletingPathExtension
+        for n in 2... {
+            let candidate = ext.isEmpty ? "\(stem) \(n)" : "\(stem) \(n).\(ext)"
+            if !used.contains(candidate) { return candidate }
+        }
+        return name
     }
 
     func respond(_ req: HTTPRequest) -> HTTPResponse {
@@ -47,27 +56,31 @@ struct Site: Sendable {
               !decoded.contains("\0")
         else { return .text(400, "bad request") }
 
-        // Clean like Go's path.Clean: ".." can never climb above the root.
+        // Clean like Go's path.Clean: ".." can never climb above the top.
         var comps: [String] = []
         for c in decoded.split(separator: "/") {
             if c == "." { continue }
             if c == ".." { _ = comps.popLast() } else { comps.append(String(c)) }
         }
 
-        // Single-file mode: the file answers at / and at its own name, nothing else.
-        if let single {
-            let name = (single as NSString).lastPathComponent
-            guard comps.isEmpty || comps == [name] else { return .text(404, "not found") }
-            return file(single, name: name, req)
+        guard let first = comps.first else { return topListing() }
+        guard let item = items.first(where: { $0.name == first }) else { return .text(404, "not found") }
+        let rest = Array(comps.dropFirst())
+
+        if !item.isDir {
+            guard rest.isEmpty else { return .text(404, "not found") }
+            return file(item.real, name: item.name, req)
         }
 
-        if !showHidden, comps.contains(where: { $0.hasPrefix(".") }) {
+        // The shared folder's own name may start with a dot (you picked it);
+        // dotfiles inside it stay hidden.
+        if !showHidden, rest.contains(where: { $0.hasPrefix(".") }) {
             return .text(404, "not found")
         }
 
-        let target = comps.reduce(root) { ($0 as NSString).appendingPathComponent($1) }
+        let target = rest.reduce(item.real) { ($0 as NSString).appendingPathComponent($1) }
         guard let real = realPath(target) else { return .text(404, "not found") }
-        guard within(real) else { return .text(403, "forbidden") }
+        guard Self.within(real, root: item.real) else { return .text(403, "forbidden") }
 
         var isDir: ObjCBool = false
         guard FileManager.default.fileExists(atPath: real, isDirectory: &isDir) else {
@@ -77,7 +90,7 @@ struct Site: Sendable {
         if !isDir.boolValue {
             // The player page links back by the name in the URL, not the
             // symlink target's name, so it works through links too.
-            return file(real, name: comps.last ?? (real as NSString).lastPathComponent, req)
+            return file(real, name: comps.last ?? item.name, req)
         }
 
         // Directories need a trailing slash so relative links resolve. Build
@@ -88,7 +101,7 @@ struct Site: Sendable {
             return HTTPResponse(status: 301, headers: [("Location", location)])
         }
 
-        return listing(dir: real, urlPath: "/" + comps.joined(separator: "/"))
+        return listing(dir: real, root: item.real, urlPath: "/" + comps.joined(separator: "/") + "/")
     }
 
     // MARK: Files
@@ -148,43 +161,53 @@ struct Site: Sendable {
         let modified: String
     }
 
-    private func listing(dir: String, urlPath: String) -> HTTPResponse {
-        let fm = FileManager.default
-        guard let names = try? fm.contentsOfDirectory(atPath: dir) else {
+    private static func entry(name: String, real: String, isDir: Bool) -> Entry? {
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: real) else { return nil }
+        let size = (attrs[.size] as? NSNumber)?.int64Value ?? 0
+        let format = DateFormatter()
+        format.dateFormat = "yyyy-MM-dd HH:mm"
+        let mod = (attrs[.modificationDate] as? Date).map(format.string(from:)) ?? ""
+        return Entry(name: isDir ? name + "/" : name,
+                     href: escapeSegment(name) + (isDir ? "/" : ""),
+                     isDir: isDir,
+                     size: isDir ? "—" : humanSize(size),
+                     modified: mod)
+    }
+
+    /// "/": every shared item, in the order they were added.
+    private func topListing() -> HTTPResponse {
+        let entries = items.compactMap { Self.entry(name: $0.name, real: $0.real, isDir: $0.isDir) }
+        return render(entries, urlPath: "/", parent: false, empty: "Nothing is shared right now.")
+    }
+
+    /// A folder inside a shared folder.
+    private func listing(dir: String, root: String, urlPath: String) -> HTTPResponse {
+        guard let names = try? FileManager.default.contentsOfDirectory(atPath: dir) else {
             return .text(500, "cannot read directory")
         }
-
-        let dateFormat = DateFormatter()
-        dateFormat.dateFormat = "yyyy-MM-dd HH:mm"
-
         var entries: [Entry] = []
         for name in names {
             if !showHidden, name.hasPrefix(".") { continue }
-            let full = (dir as NSString).appendingPathComponent(name)
-            // A symlink pointing outside the root would 403 on click; don't list it.
-            guard let real = realPath(full), within(real),
-                  let attrs = try? fm.attributesOfItem(atPath: real)
+            // A symlink pointing outside the shared folder would 403 on click; don't list it.
+            guard let real = realPath((dir as NSString).appendingPathComponent(name)),
+                  Self.within(real, root: root)
             else { continue }
-            let isDir = (attrs[.type] as? FileAttributeType) == .typeDirectory
-            let size = (attrs[.size] as? NSNumber)?.int64Value ?? 0
-            let mod = (attrs[.modificationDate] as? Date).map(dateFormat.string(from:)) ?? ""
-            entries.append(Entry(name: isDir ? name + "/" : name,
-                                 href: escapeSegment(name) + (isDir ? "/" : ""),
-                                 isDir: isDir,
-                                 size: isDir ? "—" : humanSize(size),
-                                 modified: mod))
+            var isDir: ObjCBool = false
+            FileManager.default.fileExists(atPath: real, isDirectory: &isDir)
+            if let e = Self.entry(name: name, real: real, isDir: isDir.boolValue) { entries.append(e) }
         }
-
-        // Directories first, then case-insensitive by name.
+        // Directories first, then by name the way Finder sorts.
         entries.sort {
             if $0.isDir != $1.isDir { return $0.isDir }
             return $0.name.localizedStandardCompare($1.name) == .orderedAscending
         }
+        return render(entries, urlPath: urlPath, parent: true, empty: "This directory is empty.")
+    }
 
-        let parent = urlPath != "/"
+    private func render(_ entries: [Entry], urlPath: String, parent: Bool, empty: String) -> HTTPResponse {
         var body = "<h1>\(escapeHTML(urlPath))</h1>\n"
         if entries.isEmpty {
-            body += #"<p class="empty">This directory is empty."#
+            body += #"<p class="empty">"# + escapeHTML(empty)
             if parent { body += #" <a href="../">Go up</a>"# }
             body += "</p>"
         } else {
@@ -211,7 +234,7 @@ struct Site: Sendable {
 
     // MARK: Containment
 
-    private func within(_ real: String) -> Bool {
+    private static func within(_ real: String, root: String) -> Bool {
         root == "/" || real == root || real.hasPrefix(root + "/")
     }
 }

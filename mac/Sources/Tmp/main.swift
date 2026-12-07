@@ -4,18 +4,14 @@ import SwiftUI
 /// tmp lives in the menu bar (no Dock icon). Clicking the icon opens a popover
 /// centred under it, with an arrow pointing at the icon.
 ///
-/// This uses NSStatusItem + NSPopover rather than SwiftUI's MenuBarExtra,
-/// because MenuBarExtra's window style pins the panel's left edge to the icon
-/// and has no way to centre it.
-@main
-struct TmpApp: App {
-    @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
-
-    var body: some Scene {
-        // The app has no windows of its own; the popover is managed by AppDelegate.
-        Settings { EmptyView() }
-    }
-}
+/// Plain AppKit, no SwiftUI `App`: an App needs at least one scene, and macOS
+/// would open that scene as an empty window at launch. NSStatusItem + NSPopover
+/// (rather than MenuBarExtra) is also what lets the panel centre under the icon.
+let app = NSApplication.shared
+let delegate = AppDelegate()
+app.delegate = delegate
+app.setActivationPolicy(.accessory)
+app.run()
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSDraggingDestination {
@@ -24,6 +20,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSDr
     private let popover = NSPopover()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        NSApp.mainMenu = Self.editMenu()
         popover.behavior = .transient // closes when you click anywhere else
         popover.animates = true
         popover.contentViewController = NSHostingController(rootView: Panel(model: model))
@@ -35,13 +32,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSDr
         }
         // The popover closes as soon as you click into Finder, so the icon
         // itself takes drops: hovering a file over it opens the panel, and
-        // dropping on it exposes the file straight away. A status item's
+        // dropping on it shares the files straight away. A status item's
         // window passes drag events to its delegate.
         statusItem.button?.window?.registerForDraggedTypes([.fileURL])
         statusItem.button?.window?.delegate = self
 
         model.onStatusChange = { [weak self] in self?.updateIcon() }
         updateIcon()
+    }
+
+    /// Never shown (no menu bar of our own), but it's what makes ⌘C/⌘V/⌘A/⌘Z
+    /// work in the panel's text fields, e.g. pasting the tunnel token.
+    private static func editMenu() -> NSMenu {
+        let main = NSMenu()
+        let appItem = NSMenuItem()
+        appItem.submenu = NSMenu(title: "tmp")
+        appItem.submenu?.addItem(withTitle: "Quit tmp", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        main.addItem(appItem)
+
+        let editItem = NSMenuItem()
+        let edit = NSMenu(title: "Edit")
+        edit.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
+        edit.addItem(withTitle: "Redo", action: Selector(("redo:")), keyEquivalent: "Z")
+        edit.addItem(.separator())
+        edit.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        edit.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        edit.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        edit.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        editItem.submenu = edit
+        main.addItem(editItem)
+        return main
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -65,25 +85,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSDr
     // MARK: Drops on the menu bar icon
 
     func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
-        guard fileURL(from: sender) != nil else { return [] }
+        guard !fileURLs(from: sender).isEmpty else { return [] }
         showPopover()
         return .copy
     }
 
     func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
-        fileURL(from: sender) != nil ? .copy : []
+        fileURLs(from: sender).isEmpty ? [] : .copy
     }
 
     func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
-        guard let url = fileURL(from: sender) else { return false }
-        model.expose(url)
+        let urls = fileURLs(from: sender)
+        guard !urls.isEmpty else { return false }
+        model.add(urls)
         showPopover()
         return true
     }
 
-    private func fileURL(from info: NSDraggingInfo) -> URL? {
+    private func fileURLs(from info: NSDraggingInfo) -> [URL] {
         info.draggingPasteboard.readObjects(forClasses: [NSURL.self],
-                                            options: [.urlReadingFileURLsOnly: true])?.first as? URL
+                                            options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
     }
 
     // MARK: Popover
