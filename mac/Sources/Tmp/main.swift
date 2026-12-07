@@ -89,18 +89,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSDr
         model.shutdown()
     }
 
-    /// Outline cloud when idle, filled when live, warning when something broke.
+    private var connectingTimer: Timer?
+
+    /// Wormhole rings: outlined when idle, filled when live, pulsing inward
+    /// while connecting, slashed when something broke.
     private func updateIcon() {
-        let name = switch model.tunnel {
-        case .off: "cloud"
-        case .starting: "icloud.and.arrow.up"
-        case .live: "cloud.fill"
-        case .failed: "exclamationmark.icloud"
+        connectingTimer?.invalidate()
+        connectingTimer = nil
+        switch model.tunnel {
+        case .off: statusItem.button?.image = MenuBarIcon.off
+        case .live: statusItem.button?.image = MenuBarIcon.live
+        case .failed: statusItem.button?.image = MenuBarIcon.failed
+        case .starting:
+            let start = Date()
+            statusItem.button?.image = MenuBarIcon.connecting(time: 0)
+            connectingTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 20, repeats: true) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.statusItem.button?.image = MenuBarIcon.connecting(time: Date().timeIntervalSince(start))
+                }
+            }
         }
-        let image = NSImage(systemSymbolName: name, accessibilityDescription: "tmp")
-            ?? NSImage(systemSymbolName: "cloud", accessibilityDescription: "tmp")
-        image?.isTemplate = true
-        statusItem.button?.image = image
     }
 
     // MARK: Drops on the menu bar icon

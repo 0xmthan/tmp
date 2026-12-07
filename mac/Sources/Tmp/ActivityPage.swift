@@ -6,7 +6,6 @@ import SwiftUI
 /// for its full details.
 struct ActivityPage: View {
     @Bindable var model: AppModel
-    let close: () -> Void
     @State private var expanded: UUID?
     @State private var openVisitor: String?
     @State private var filesOnly = false
@@ -73,13 +72,6 @@ struct ActivityPage: View {
 
     private var header: some View {
         HStack(spacing: 6) {
-            Button(action: close) {
-                Image(systemName: "chevron.left")
-                    .font(.system(size: 14, weight: .semibold))
-                    .frame(width: 28, height: 28)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
             Text("Activity").font(.system(size: 17, weight: .bold))
             Spacer()
             Toggle("Files only", isOn: $filesOnly)
@@ -90,7 +82,8 @@ struct ActivityPage: View {
                 .controlSize(.small)
                 .disabled(model.activity.isEmpty)
         }
-        .padding(.leading, 8)
+        .frame(height: 28)
+        .padding(.leading, 18)
         .padding(.trailing, 14)
         .padding(.vertical, 10)
     }

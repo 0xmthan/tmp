@@ -18,6 +18,8 @@ swift test    # server tests: real HTTP over spare ports, via curl
   required scene would open as an empty window), plus the menu bar icon and
   popover (NSStatusItem/NSPopover, so the panel centres under the icon). The
   icon fills in when live, and takes dropped files.
+- **`MenuBarIcon.swift`**: the menu bar glyph, the app icon's wormhole as three
+  rings, drawn for each tunnel state (off, connecting, live, failed).
 - **`Panel.swift`**: the popover UI (status card with the on/off switch, shared
   and recent lists) and its Settings page.
 - **`Preview.swift`**, **`QRCode.swift`**: QuickLook thumbnails and previews;

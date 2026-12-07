@@ -11,19 +11,21 @@ struct Panel: View {
     enum Page { case main, settings, activity }
 
     var body: some View {
-        Group {
+        // The top bar stays put on every page; only what's under it changes.
+        VStack(spacing: 0) {
+            TopBar(model: model, page: $page)
             switch page {
             case .main:
                 MainPage(model: model,
                          openSettings: { page = .settings },
                          openActivity: { page = .activity })
             case .settings:
-                SettingsPage(model: model) { page = .main }
+                SettingsPage(model: model)
             case .activity:
-                ActivityPage(model: model) { page = .main }
+                ActivityPage(model: model)
             }
         }
-        .frame(width: 340, height: 480)
+        .frame(width: 340, height: 580)
         .task {
             model.cloudflaredVersion = await Cloudflared.version().map(shortVersion) ?? "not bundled"
         }
@@ -49,18 +51,15 @@ private struct MainPage: View {
     @State private var expanded: URL?
 
     var body: some View {
-        VStack(spacing: 0) {
-            topBar
-            ScrollView {
-                VStack(alignment: .leading, spacing: 18) {
-                    statusCard
-                    sharedSection
-                    if !model.recent.isEmpty { recentSection }
-                }
-                .padding(.horizontal, 14)
-                .padding(.top, 4)
-                .padding(.bottom, 14)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                statusCard
+                sharedSection
+                if !model.recent.isEmpty { recentSection }
             }
+            .padding(.horizontal, 14)
+            .padding(.top, 4)
+            .padding(.bottom, 14)
         }
         .overlay {
             if let qr {
@@ -70,31 +69,6 @@ private struct MainPage: View {
         }
         .animation(.easeOut(duration: 0.15), value: qr)
         .onChange(of: model.publicURL) { if $1 == nil { qr = nil } }
-    }
-
-    // MARK: Top bar
-
-    private var topBar: some View {
-        HStack(spacing: 6) {
-            Image(systemName: "cloud.fill")
-                .font(.system(size: 13))
-                .foregroundStyle(accent)
-            Text("tmp")
-                .font(.system(size: 15, weight: .bold))
-            Spacer()
-            PinToggle(pinned: $model.pinned)
-            HeaderIcon(systemName: "waveform.path.ecg", help: "Activity: who's getting what", action: openActivity)
-                .overlay(alignment: .topTrailing) {
-                    if model.activity.contains(where: { $0.state == .active }) {
-                        Circle().fill(.green).frame(width: 7, height: 7).offset(x: -4, y: 4)
-                    }
-                }
-            HeaderIcon(systemName: "gearshape", help: "Settings", action: openSettings)
-            HeaderIcon(systemName: "power", help: "Quit tmp") { NSApplication.shared.terminate(nil) }
-        }
-        .padding(.leading, 18)
-        .padding(.trailing, 10)
-        .padding(.vertical, 10)
     }
 
     // MARK: Status card
@@ -528,28 +502,65 @@ private struct MainPage: View {
     }
 }
 
+// MARK: - Top bar
+
+/// Name, pin, and the Activity and Settings buttons, on every page. Those two
+/// light up while their page is open, and clicking one again goes back.
+private struct TopBar: View {
+    @Bindable var model: AppModel
+    @Binding var page: Panel.Page
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Button { page = .main } label: {
+                HStack(spacing: 6) {
+                    Image(nsImage: MenuBarIcon.live)
+                        .renderingMode(.template)
+                        .resizable()
+                        .frame(width: 16, height: 16)
+                        .foregroundStyle(accent)
+                    Text("tmp")
+                        .font(.system(size: 15, weight: .bold))
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            Spacer()
+            PinToggle(pinned: $model.pinned)
+            HeaderIcon(systemName: "waveform.path.ecg", help: "Activity: who's getting what",
+                       active: page == .activity) { toggle(.activity) }
+                .overlay(alignment: .topTrailing) {
+                    if model.activity.contains(where: { $0.state == .active }) {
+                        Circle().fill(.green).frame(width: 7, height: 7).offset(x: -4, y: 4)
+                    }
+                }
+            HeaderIcon(systemName: "gearshape", help: "Settings", active: page == .settings) { toggle(.settings) }
+            HeaderIcon(systemName: "power", help: "Quit tmp") { NSApplication.shared.terminate(nil) }
+        }
+        .padding(.leading, 18)
+        .padding(.trailing, 10)
+        .padding(.vertical, 10)
+    }
+
+    private func toggle(_ target: Panel.Page) {
+        page = page == target ? .main : target
+    }
+}
+
 // MARK: - Settings page
 
 private struct SettingsPage: View {
     @Bindable var model: AppModel
-    let close: () -> Void
     @State private var token = ""
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 6) {
-                Button(action: close) {
-                    Image(systemName: "chevron.left")
-                        .font(.system(size: 15, weight: .semibold))
-                        .frame(width: 28, height: 28)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                Text("Settings").font(.system(size: 22, weight: .bold))
-            }
-            .padding(.horizontal, 14)
-            .padding(.top, 14)
-            .padding(.bottom, 12)
+            Text("Settings")
+                .font(.system(size: 17, weight: .bold))
+                .frame(height: 28)
+                .padding(.horizontal, 18)
+                .padding(.top, 2)
+                .padding(.bottom, 12)
 
             Divider().opacity(0.5)
 
@@ -614,13 +625,24 @@ private struct SettingsPage: View {
                         }
                     }
 
-
-                    HStack(spacing: 4) {
-                        Image(systemName: "shippingbox")
-                        Text("cloudflared \(model.cloudflaredVersion) · bundled")
+                    VStack(spacing: 6) {
+                        Link(destination: URL(string: "https://github.com/0xmthan/tmp")!) {
+                            HStack(spacing: 4) {
+                                Image(systemName: "chevron.left.forwardslash.chevron.right")
+                                Text("tmp on GitHub")
+                                Image(systemName: "arrow.up.right").font(.system(size: 9, weight: .semibold))
+                            }
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(accent)
+                        }
+                        .help("github.com/0xmthan/tmp")
+                        HStack(spacing: 4) {
+                            Image(systemName: "shippingbox")
+                            Text("cloudflared \(model.cloudflaredVersion) · bundled")
+                        }
+                        .font(.system(size: 11))
+                        .foregroundStyle(.tertiary)
                     }
-                    .font(.system(size: 11))
-                    .foregroundStyle(.tertiary)
                     .frame(maxWidth: .infinity)
                     .padding(.top, 8)
                 }
@@ -675,6 +697,7 @@ private struct PinToggle: View {
 private struct HeaderIcon: View {
     let systemName: String
     let help: String
+    var active = false
     let action: () -> Void
     @State private var hover = false
 
@@ -682,9 +705,9 @@ private struct HeaderIcon: View {
         Button(action: action) {
             Image(systemName: systemName)
                 .font(.system(size: 15, weight: .medium))
-                .foregroundStyle(hover ? .primary : .secondary)
+                .foregroundStyle(active ? accent : (hover ? .primary : .secondary))
                 .frame(width: 28, height: 28)
-                .background(Circle().fill(hover ? Color.primary.opacity(0.08) : .clear))
+                .background(Circle().fill(active ? accent.opacity(0.15) : (hover ? Color.primary.opacity(0.08) : .clear)))
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
