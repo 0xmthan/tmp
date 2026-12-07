@@ -2,7 +2,7 @@ APP := build/tmp.app
 # cloudflared to ship inside the app; override with `make CLOUDFLARED=/path/to/it`.
 CLOUDFLARED ?= $(shell command -v cloudflared)
 
-.PHONY: app run install icon clean
+.PHONY: app run install icon screenshots clean
 app: AppIcon.icns
 	@test -n "$(CLOUDFLARED)" || { echo "cloudflared not found: brew install cloudflared"; exit 1; }
 	swift build -c release
@@ -44,3 +44,7 @@ icon: AppIcon.icns
 
 clean:
 	rm -rf .build build
+
+# Renders docs/hero.png and docs/pages.png from sample data.
+screenshots:
+	TMP_SHOWCASE=1 swift test --filter ScreenshotTests

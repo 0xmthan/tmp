@@ -10,6 +10,11 @@ struct ActivityPage: View {
     @State private var openVisitor: String?
     @State private var filesOnly = false
 
+    init(model: AppModel, openVisitor: String? = nil) {
+        self.model = model
+        _openVisitor = State(initialValue: openVisitor)
+    }
+
     private var shown: [RequestLog] {
         let all = model.activity.reversed()
         return filesOnly ? all.filter { $0.fileSize != nil } : Array(all)

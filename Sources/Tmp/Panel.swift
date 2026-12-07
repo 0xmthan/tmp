@@ -6,9 +6,18 @@ import UniformTypeIdentifiers
 /// The popover under the menu bar icon.
 struct Panel: View {
     @Bindable var model: AppModel
-    @State private var page = Page.main
+    @State private var page: Page
 
     enum Page { case main, settings, activity }
+
+    /// A visitor to show opened on the Activity page (README screenshots).
+    private let openVisitor: String?
+
+    init(model: AppModel, page: Page = .main, openVisitor: String? = nil) {
+        self.model = model
+        self.openVisitor = openVisitor
+        _page = State(initialValue: page)
+    }
 
     var body: some View {
         // The top bar stays put on every page; only what's under it changes.
@@ -22,11 +31,12 @@ struct Panel: View {
             case .settings:
                 SettingsPage(model: model)
             case .activity:
-                ActivityPage(model: model)
+                ActivityPage(model: model, openVisitor: openVisitor)
             }
         }
         .frame(width: 340, height: 580)
         .task {
+            guard !AppModel.isShowcase else { return }
             model.cloudflaredVersion = await Cloudflared.version().map(shortVersion) ?? "not bundled"
         }
     }
@@ -191,9 +201,9 @@ private struct MainPage: View {
     }
 
     private var detailText: String {
-        let n = model.source == .app ? 1 : model.items.count
-        let items = model.source == .app
-            ? "localhost:\(model.appPort)"
+        let n = model.source == .port ? 1 : model.items.count
+        let items = model.source == .port
+            ? "localhost:\(model.targetPort)"
             : (n == 0 ? "Nothing shared yet" : (n == 1 ? "1 item" : "\(n) items"))
         switch model.tunnel {
         case .starting: return model.mode == .local ? "Opening to your network…" : "Connecting to Cloudflare…"
@@ -277,12 +287,12 @@ private struct MainPage: View {
             HStack(alignment: .center) {
                 Picker("Share", selection: $model.source) {
                     Text("Files").tag(Source.files)
-                    Text("App").tag(Source.app)
+                    Text("Port").tag(Source.port)
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
                 .fixedSize()
-                .help("Share files and folders, or an app running on a local port")
+                .help("Share files and folders, or whatever is running on a local port")
                 if model.source == .files, !model.items.isEmpty {
                     SectionHeading(title: "\(model.items.count)", detail: nil)
                 }
@@ -298,7 +308,7 @@ private struct MainPage: View {
                     .help("Remove everything from the shared list")
                 }
             }
-            if model.source == .app {
+            if model.source == .port {
                 appCard
             } else {
                 VStack(spacing: 2) {
@@ -336,7 +346,7 @@ private struct MainPage: View {
         }
     }
 
-    // MARK: App mode
+    // MARK: Port mode
 
     private var appCard: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -345,7 +355,7 @@ private struct MainPage: View {
                     .foregroundStyle(.secondary)
                 Text("localhost:")
                     .foregroundStyle(.secondary)
-                TextField("3000", value: $model.appPort, format: .number.grouping(.never))
+                TextField("3000", value: $model.targetPort, format: .number.grouping(.never))
                     .textFieldStyle(.roundedBorder)
                     .frame(width: 70)
                 Spacer()
@@ -353,13 +363,13 @@ private struct MainPage: View {
             .font(.system(size: 13, weight: .medium).monospaced())
 
             HStack(spacing: 6) {
-                Circle().fill(appColor).frame(width: 7, height: 7)
-                Text(appStatus)
+                Circle().fill(portColor).frame(width: 7, height: 7)
+                Text(portStatus)
             }
             .font(.system(size: 11))
             .foregroundStyle(.secondary)
 
-            Text("Every request goes to your app, which sees Host: localhost (the public host is in X-Forwarded-Host).")
+            Text("Every request goes to localhost:\(String(model.targetPort)), which sees Host: localhost (the public host is in X-Forwarded-Host).")
                 .font(.system(size: 10))
                 .foregroundStyle(.tertiary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -369,25 +379,25 @@ private struct MainPage: View {
         .background(RoundedRectangle(cornerRadius: 10).fill(Color.primary.opacity(0.04)))
     }
 
-    private var appColor: Color {
-        switch model.appListening {
+    private var portColor: Color {
+        switch model.portListening {
         case true?: .green
         case false?: .orange
         case nil: .secondary
         }
     }
 
-    private var appStatus: String {
-        switch model.appListening {
-        case true?: "Your app is running"
-        case false?: "Nothing is running on port \(model.appPort) yet"
+    private var portStatus: String {
+        switch model.portListening {
+        case true?: "Something is running on port \(String(model.targetPort))"
+        case false?: "Nothing is running on port \(String(model.targetPort)) yet"
         case nil: "Checking…"
         }
     }
 
     private func subtitle(for url: URL) -> String {
         let folder = url.deletingLastPathComponent().path(percentEncoded: false)
-        let home = FileManager.default.homeDirectoryForCurrentUser.path(percentEncoded: false)
+        let home = model.displayHome.hasSuffix("/") ? model.displayHome : model.displayHome + "/"
         let short = folder.hasPrefix(home) ? "~/" + folder.dropFirst(home.count) : folder
         let trimmed = short.count > 1 && short.hasSuffix("/") ? String(short.dropLast()) : short
         return kind(of: url) == "folder" ? "Folder · \(trimmed)" : trimmed

@@ -21,7 +21,7 @@ final class Updates {
     private(set) var lastChecked: Date?
 
     /// This build's version, from Info.plist (CFBundleShortVersionString).
-    let current = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.0.0"
+    internal(set) var current = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.0.0"
 
     @ObservationIgnored private var timer: Timer?
 

@@ -11,7 +11,7 @@ enum TunnelMode: String, CaseIterable, Identifiable {
 
 /// What the site serves: the shared files, or an app running on a local port.
 enum Source: String, CaseIterable, Identifiable {
-    case files, app
+    case files, port
     var id: Self { self }
 }
 
@@ -47,13 +47,17 @@ final class AppModel {
     private(set) var requests = 0
     /// Every request, oldest first (capped). Kept in memory only.
     private(set) var activity: [RequestLog] = []
-    private(set) var hasToken = Keychain.token() != nil
+    /// (Skipped for the README screenshots, which run outside the app and
+    /// would make macOS ask for Keychain access.)
+    private(set) var hasToken = AppModel.isShowcase || Keychain.token() != nil
     /// Set while sharing on the local network if the macOS firewall is on.
     private(set) var firewallOn = false
     var cloudflaredVersion = "checking…"
     /// Newer releases on GitHub. Started by the app delegate, not here, so
     /// tests that make a model don't call GitHub.
     let updates = Updates()
+    /// Paths under this folder show as ~/… in the lists.
+    @ObservationIgnored var displayHome = FileManager.default.homeDirectoryForCurrentUser.path(percentEncoded: false)
 
     var mode: TunnelMode {
         didSet { defaults.set(mode.rawValue, forKey: "mode") }
@@ -77,21 +81,21 @@ final class AppModel {
         didSet {
             defaults.set(source.rawValue, forKey: "source")
             applySite()
-            if source == .app, server == nil { Task { await ensureServer(lan: false) } }
-            watchApp()
+            if source == .port, server == nil { Task { await ensureServer(lan: false) } }
+            watchPort()
         }
     }
-    /// The local port App mode forwards to.
-    var appPort: Int {
+    /// The local port Port mode forwards to.
+    var targetPort: Int {
         didSet {
-            defaults.set(appPort, forKey: "appPort")
+            defaults.set(targetPort, forKey: "targetPort")
             applySite()
-            appListening = nil
-            watchApp()
+            portListening = nil
+            watchPort()
         }
     }
-    /// Whether something answers on appPort (nil: not checked yet).
-    private(set) var appListening: Bool?
+    /// Whether something answers on targetPort (nil: not checked yet).
+    private(set) var portListening: Bool?
 
     /// Lets the status item redraw its icon.
     @ObservationIgnored var onStatusChange: (() -> Void)?
@@ -115,13 +119,13 @@ final class AppModel {
         showHidden = defaults.bool(forKey: "showHidden")
         useIndex = defaults.bool(forKey: "useIndex")
         source = Source(rawValue: defaults.string(forKey: "source") ?? "") ?? .files
-        let port = defaults.integer(forKey: "appPort")
-        appPort = (1...65535).contains(port) ? port : 3000
+        let port = defaults.integer(forKey: "targetPort")
+        targetPort = (1...65535).contains(port) ? port : 3000
         recent = Self.load("recent", from: defaults)
         items = Self.load("items", from: defaults)
         activity = ActivityStore.load()
         applySite()
-        watchApp()
+        watchPort()
     }
 
     private static func load(_ key: String, from defaults: UserDefaults) -> [URL] {
@@ -173,28 +177,28 @@ final class AppModel {
         case .files:
             let site = Site(urls: items, showHidden: showHidden, useIndex: useIndex)
             currentHandler = { site.respond($0) }
-        case .app:
-            let port = UInt16(clamping: appPort)
+        case .port:
+            let port = UInt16(clamping: targetPort)
             currentHandler = { _ in HTTPResponse(status: 0, body: .proxy(port: port)) }
         }
         server?.handler = currentHandler
     }
 
-    // MARK: App mode
+    // MARK: Port mode
 
-    @ObservationIgnored private var appWatch: Task<Void, Never>?
+    @ObservationIgnored private var portWatch: Task<Void, Never>?
 
-    /// In App mode, checks every couple of seconds whether the app is up, so
+    /// In Port mode, checks every couple of seconds whether the app is up, so
     /// the panel can say "nothing on :3000" before anyone hits a 502.
-    private func watchApp() {
-        appWatch?.cancel()
-        guard source == .app else { appWatch = nil; return }
-        let port = appPort
-        appWatch = Task { [weak self] in
+    private func watchPort() {
+        portWatch?.cancel()
+        guard source == .port else { portWatch = nil; return }
+        let port = targetPort
+        portWatch = Task { [weak self] in
             while !Task.isCancelled {
                 let up = await Self.isListening(port: port)
                 guard !Task.isCancelled else { return }
-                self?.appListening = up
+                self?.portListening = up
                 try? await Task.sleep(for: .seconds(2))
             }
         }
@@ -575,4 +579,25 @@ final class OnceFlag: @unchecked Sendable {
             return !done
         }
     }
+}
+
+// MARK: - README screenshots
+
+extension AppModel {
+    /// Set by `make screenshots`: sample data instead of this Mac's own.
+    nonisolated static var isShowcase: Bool { ProcessInfo.processInfo.environment["TMP_SHOWCASE"] != nil }
+
+    #if DEBUG
+    /// Fills the panel with sample files, a live link and some visitors, for
+    /// the README screenshots (Tests/TmpTests/ScreenshotTests.swift).
+    func showcase(home: URL, items: [URL], recent: [URL], url: URL, activity: [RequestLog], version: String) {
+        displayHome = home.path(percentEncoded: false)
+        updates.current = version
+        self.items = items
+        self.recent = recent
+        self.activity = activity
+        requests = activity.count
+        tunnel = .live(url)
+    }
+    #endif
 }

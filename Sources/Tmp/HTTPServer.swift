@@ -425,7 +425,7 @@ private final class Session: @unchecked Sendable {
     private func badGateway(_ request: HTTPRequest, port: UInt16) {
         let response = HTTPResponse.html(Site.page(
             title: "Nothing on port \(port)",
-            body: "<h1>Nothing answered on localhost:\(port)</h1><p class=\"empty\">Start your app, then reload.</p>"),
+            body: "<h1>Nothing answered on localhost:\(port)</h1><p class=\"empty\">Start something on that port, then reload.</p>"),
             status: 502)
         announce(request, response, headOnly: request.method == "HEAD")
         write(response, headOnly: request.method == "HEAD")

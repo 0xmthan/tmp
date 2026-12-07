@@ -6,20 +6,44 @@ tmp is a menu bar app that puts files, folders or a local dev server from your M
 
 Drop files on the menu bar icon, flip the switch, send the link. Turn it off and the link is gone.
 
-&nbsp;
+<br clear="right" />
 
-## Features
+<img src="docs/panel.png" alt="The tmp panel in dark mode: live on tmp.mthan.dev, sharing a pitch deck, a poster, a track and a folder" align="right" width="300" />
 
-- **Share anything**: files and folders (browsable, with previews, audio/video
-  player and byte ranges), or a whole static site served from its `index.html`.
-- **Share a dev server**: forward everything to `localhost:<port>`, WebSockets
-  and streaming included.
-- **Three ways online**: your own domain (named Cloudflare tunnel), a quick
-  `*.trycloudflare.com` link with no setup, or your local network only.
-- **QR codes** for every link, so phones are one scan away.
-- **Activity**: who's downloading what, from where, and how far they got.
-- **Lives in the menu bar**: drop files on the icon, pin the panel open, launch
-  at login, and get told when a new release is out.
+### Share in one click
+
+**Files and folders.** Drop them on the menu bar icon. Folders are browsable,
+images and PDFs get previews, audio and video play in the browser, and a folder
+with an `index.html` can be served as a whole static site.
+
+**A local port.** Switch to Port and everything is forwarded to
+`localhost:<port>`, like a dev server, WebSockets and streaming included.
+
+**Three ways online.** Your own domain through a named Cloudflare tunnel, a
+quick `*.trycloudflare.com` link with no setup, or only your local network.
+
+**Made for the menu bar.** Copy the link or show its QR code, pin the panel
+open, launch at login, and get told when a new release is out.
+
+<br clear="right" />
+
+<img src="docs/activity.png" alt="The Activity page: an iPhone in Turkey 42% through a download, and a likely bot from the US probing for .env" align="right" width="300" />
+
+### See who's downloading
+
+**Every visitor.** Grouped by IP, with their country, device and browser, and
+the Cloudflare data centre they came through.
+
+**Live progress.** How far into each file they are and how fast it's going,
+or how far they got before they stopped.
+
+**Bots, flagged.** Scanners posing as browsers and probing for things like
+`.env` get a *Likely bot* tag, so you know which traffic is real.
+
+**Stays on your Mac.** The last 500 requests are kept in a local file
+(`~/Library/Application Support/dev.mthan.tmp`), and *Clear* wipes them.
+
+<br clear="right" />
 
 ## Install
 
@@ -47,14 +71,14 @@ Pick a mode in the panel, then flip the switch:
   `http://<this Mac's IP>:28080` (scan the QR code). macOS may ask once to
   allow incoming connections.
 
-The **Files | App** switch picks what's shared:
+The **Files | Port** switch picks what's shared:
 
 - **Files**: the shared list. The top level lists every item. With *Serve
   index.html instead of a listing* (Settings), folders with an `index.html`
   show it, and a single shared folder becomes the whole site at `/`, so static
   sites with absolute links work.
-- **App**: everything is forwarded to an app on `localhost:<port>`. The app
-  sees `Host: localhost:<port>` (dev servers like Vite reject unknown hosts);
+- **Port**: everything is forwarded to whatever runs on `localhost:<port>`.
+  It sees `Host: localhost:<port>` (dev servers like Vite reject unknown hosts);
   the public host is in `X-Forwarded-Host`.
 
 Dotfiles inside shared folders stay hidden, and symlinks never lead out of a
