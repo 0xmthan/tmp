@@ -3,6 +3,7 @@ name: release
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch: # test build: uploads the DMG as an artifact, no release
 
 permissions:
   contents: write
@@ -17,7 +18,7 @@ jobs:
         id: version
         run: |
           version=$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' Info.plist)
-          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "v$version" != "$GITHUB_REF_NAME" ]; then
             echo "::error::tag $GITHUB_REF_NAME doesn't match Info.plist version $version"
             exit 1
           fi
@@ -34,7 +35,15 @@ jobs:
       - name: Build the DMG
         run: make dmg
 
+      - uses: actions/upload-artifact@v5
+        if: github.ref_type != 'tag'
+        with:
+          name: tmp-${{ steps.version.outputs.version }}-dmg
+          path: build/tmp-${{ steps.version.outputs.version }}.dmg
+          compression-level: 0
+
       - name: Publish the release
+        if: github.ref_type == 'tag'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

@@ -25,7 +25,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSDr
         handleQuitSignals()
         popover.behavior = .transient // closes when you click anywhere else
         popover.animates = true
-        popover.contentViewController = NSHostingController(rootView: Panel(model: model))
+        // A fixed size set up front: built with older SDKs, a popover sized late by
+        // SwiftUI opens partly above the screen.
+        let host = NSHostingController(rootView: Panel(model: model))
+        host.sizingOptions = []
+        popover.contentViewController = host
+        popover.contentSize = Panel.size
 
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         if let button = statusItem.button {

@@ -5,6 +5,7 @@ import UniformTypeIdentifiers
 
 /// The popover under the menu bar icon.
 struct Panel: View {
+    static let size = CGSize(width: 340, height: 580)
     @Bindable var model: AppModel
     @State private var page: Page
 
@@ -36,7 +37,7 @@ struct Panel: View {
                 LicensePage(license: license, back: { page = .settings })
             }
         }
-        .frame(width: 340, height: 580)
+        .frame(width: Self.size.width, height: Self.size.height)
         .task {
             guard !AppModel.isShowcase else { return }
             model.cloudflaredVersion = await Cloudflared.version().map(shortVersion) ?? "not bundled"

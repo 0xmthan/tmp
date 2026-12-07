@@ -10,7 +10,7 @@ import Testing
 struct ScreenshotTests {
     static let docs = URL(filePath: #filePath).deletingLastPathComponent()
         .deletingLastPathComponent().deletingLastPathComponent().appending(path: "docs")
-    static let panelSize = CGSize(width: 340, height: 580)
+    static let panelSize = Panel.size
 
     @Test func readmeScreenshots() async throws {
         _ = NSApplication.shared
