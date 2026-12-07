@@ -2,9 +2,16 @@ import AppKit
 import Foundation
 import Network
 import Observation
+import ServiceManagement
 
 enum TunnelMode: String, CaseIterable, Identifiable {
     case named, quick, local
+    var id: Self { self }
+}
+
+/// What the site serves: the shared files, or an app running on a local port.
+enum Source: String, CaseIterable, Identifiable {
+    case files, app
     var id: Self { self }
 }
 
@@ -57,6 +64,31 @@ final class AppModel {
             applySite()
         }
     }
+    var useIndex: Bool {
+        didSet {
+            defaults.set(useIndex, forKey: "useIndex")
+            applySite()
+        }
+    }
+    var source: Source {
+        didSet {
+            defaults.set(source.rawValue, forKey: "source")
+            applySite()
+            if source == .app, server == nil { Task { await ensureServer(lan: false) } }
+            watchApp()
+        }
+    }
+    /// The local port App mode forwards to.
+    var appPort: Int {
+        didSet {
+            defaults.set(appPort, forKey: "appPort")
+            applySite()
+            appListening = nil
+            watchApp()
+        }
+    }
+    /// Whether something answers on appPort (nil: not checked yet).
+    private(set) var appListening: Bool?
 
     /// Lets the status item redraw its icon.
     @ObservationIgnored var onStatusChange: (() -> Void)?
@@ -78,10 +110,15 @@ final class AppModel {
         mode = TunnelMode(rawValue: defaults.string(forKey: "mode") ?? "") ?? .named
         hostname = defaults.string(forKey: "hostname") ?? "tmp.mthan.dev"
         showHidden = defaults.bool(forKey: "showHidden")
+        useIndex = defaults.bool(forKey: "useIndex")
+        source = Source(rawValue: defaults.string(forKey: "source") ?? "") ?? .files
+        let port = defaults.integer(forKey: "appPort")
+        appPort = (1...65535).contains(port) ? port : 3000
         recent = Self.load("recent", from: defaults)
         items = Self.load("items", from: defaults)
         activity = ActivityStore.load()
         applySite()
+        watchApp()
     }
 
     private static func load(_ key: String, from defaults: UserDefaults) -> [URL] {
@@ -102,6 +139,7 @@ final class AppModel {
             FileManager.default.fileExists(atPath: url.path(percentEncoded: false)) && !items.contains(url)
         }
         guard !new.isEmpty else { return }
+        source = .files // adding files means you want to share files
         items += new
         recent.removeAll { new.contains($0) }
         saveLists()
@@ -115,18 +153,95 @@ final class AppModel {
         applySite()
     }
 
+    func clearRecent() {
+        recent = []
+        saveLists()
+    }
+
     func removeAll() {
         for url in items.reversed() { remember(url) }
         items = []
         applySite()
     }
 
-    /// Rebuilds what the server answers with from the shared list.
+    /// Rebuilds what the server answers with: the shared list, or the app.
     private func applySite() {
-        let site = Site(urls: items, showHidden: showHidden)
-        currentHandler = { site.respond($0) }
+        switch source {
+        case .files:
+            let site = Site(urls: items, showHidden: showHidden, useIndex: useIndex)
+            currentHandler = { site.respond($0) }
+        case .app:
+            let port = UInt16(clamping: appPort)
+            currentHandler = { _ in HTTPResponse(status: 0, body: .proxy(port: port)) }
+        }
         server?.handler = currentHandler
     }
+
+    // MARK: App mode
+
+    @ObservationIgnored private var appWatch: Task<Void, Never>?
+
+    /// In App mode, checks every couple of seconds whether the app is up, so
+    /// the panel can say "nothing on :3000" before anyone hits a 502.
+    private func watchApp() {
+        appWatch?.cancel()
+        guard source == .app else { appWatch = nil; return }
+        let port = appPort
+        appWatch = Task { [weak self] in
+            while !Task.isCancelled {
+                let up = await Self.isListening(port: port)
+                guard !Task.isCancelled else { return }
+                self?.appListening = up
+                try? await Task.sleep(for: .seconds(2))
+            }
+        }
+    }
+
+    /// Tries to connect to localhost:port (IPv4 or IPv6) for up to a second.
+    nonisolated static func isListening(port: Int) async -> Bool {
+        guard let p = NWEndpoint.Port(rawValue: UInt16(clamping: port)) else { return false }
+        let conn = NWConnection(host: "localhost", port: p, using: .tcp)
+        let result = await withCheckedContinuation { (done: CheckedContinuation<Bool, Never>) in
+            let once = OnceFlag()
+            conn.stateUpdateHandler = { state in
+                switch state {
+                case .ready: if once.fire() { done.resume(returning: true) }
+                case .waiting, .failed: if once.fire() { done.resume(returning: false) }
+                default: break
+                }
+            }
+            conn.start(queue: .global())
+            DispatchQueue.global().asyncAfter(deadline: .now() + 1) {
+                if once.fire() { done.resume(returning: false) }
+            }
+        }
+        conn.cancel()
+        return result
+    }
+
+    // MARK: Launch at login
+
+    /// Registered as a login item (System Settings → General → Login Items).
+    var launchAtLogin: Bool {
+        get {
+            access(keyPath: \.launchAtLogin)
+            return SMAppService.mainApp.status == .enabled
+        }
+        set {
+            withMutation(keyPath: \.launchAtLogin) {
+                do {
+                    if newValue { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
+                    loginItemError = nil
+                } catch {
+                    loginItemError = error.localizedDescription
+                }
+            }
+        }
+    }
+    private(set) var loginItemError: String?
+
+    /// macOS wants you to OK it in System Settings first.
+    var loginItemNeedsApproval: Bool { SMAppService.mainApp.status == .requiresApproval }
 
     /// Kept here too so a (re)started server picks it up.
     @ObservationIgnored private var currentHandler: HTTPServer.Handler = { _ in .text(404, "not found") }
@@ -444,5 +559,17 @@ private final class Once {
     func fire() -> Bool {
         defer { done = true }
         return !done
+    }
+}
+
+/// Thread-safe "only the first caller wins", for callbacks on any queue.
+final class OnceFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var done = false
+    func fire() -> Bool {
+        lock.withLock {
+            defer { done = true }
+            return !done
+        }
     }
 }

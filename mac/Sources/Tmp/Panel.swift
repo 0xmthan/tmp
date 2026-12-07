@@ -1,4 +1,5 @@
 import AppKit
+import ServiceManagement
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -216,8 +217,10 @@ private struct MainPage: View {
     }
 
     private var detailText: String {
-        let n = model.items.count
-        let items = n == 0 ? "Nothing shared yet" : (n == 1 ? "1 item" : "\(n) items")
+        let n = model.source == .app ? 1 : model.items.count
+        let items = model.source == .app
+            ? "localhost:\(model.appPort)"
+            : (n == 0 ? "Nothing shared yet" : (n == 1 ? "1 item" : "\(n) items"))
         switch model.tunnel {
         case .starting: return model.mode == .local ? "Opening to your network…" : "Connecting to Cloudflare…"
         case .live:
@@ -297,10 +300,20 @@ private struct MainPage: View {
 
     private var sharedSection: some View {
         VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .firstTextBaseline) {
-                SectionHeading(title: "Shared", detail: model.items.isEmpty ? nil : "\(model.items.count)")
+            HStack(alignment: .center) {
+                Picker("Share", selection: $model.source) {
+                    Text("Files").tag(Source.files)
+                    Text("App").tag(Source.app)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .fixedSize()
+                .help("Share files and folders, or an app running on a local port")
+                if model.source == .files, !model.items.isEmpty {
+                    SectionHeading(title: "\(model.items.count)", detail: nil)
+                }
                 Spacer()
-                if !model.items.isEmpty {
+                if model.source == .files, !model.items.isEmpty {
                     Button("Clear all") {
                         withAnimation(.easeOut(duration: 0.15)) { model.removeAll() }
                     }
@@ -311,37 +324,90 @@ private struct MainPage: View {
                     .help("Remove everything from the shared list")
                 }
             }
-            VStack(spacing: 2) {
-                ForEach(model.items, id: \.self) { url in
-                    ItemRow(url: url,
-                            subtitle: subtitle(for: url),
-                            onQR: link(for: url).map { link in { qr = QRTarget(title: url.lastPathComponent, url: link) } },
-                            onRemove: { model.remove(url) })
-                        .contextMenu {
-                            Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
-                            if let link = link(for: url) {
-                                Button("Copy Link") { copyString(link.absoluteString) }
-                                Button("Show QR Code") { qr = QRTarget(title: url.lastPathComponent, url: link) }
+            if model.source == .app {
+                appCard
+            } else {
+                VStack(spacing: 2) {
+                    ForEach(model.items, id: \.self) { url in
+                        ItemRow(url: url,
+                                subtitle: subtitle(for: url),
+                                onQR: link(for: url).map { link in { qr = QRTarget(title: url.lastPathComponent, url: link) } },
+                                onRemove: { model.remove(url) })
+                            .contextMenu {
+                                Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+                                if let link = link(for: url) {
+                                    Button("Copy Link") { copyString(link.absoluteString) }
+                                    Button("Show QR Code") { qr = QRTarget(title: url.lastPathComponent, url: link) }
+                                }
+                                Button("Remove") { model.remove(url) }
                             }
-                            Button("Remove") { model.remove(url) }
+                            .onTapGesture {
+                                withAnimation(.easeOut(duration: 0.15)) { expanded = expanded == url ? nil : url }
+                            }
+                        if expanded == url {
+                            ItemPreview(url: url)
+                                .padding(.bottom, 4)
+                                .transition(.opacity)
                         }
-                        .onTapGesture {
-                            withAnimation(.easeOut(duration: 0.15)) { expanded = expanded == url ? nil : url }
-                        }
-                    if expanded == url {
-                        ItemPreview(url: url)
-                            .padding(.bottom, 4)
-                            .transition(.opacity)
                     }
                 }
+                dropZone(compact: !model.items.isEmpty)
             }
-            dropZone(compact: !model.items.isEmpty)
             if let error = model.serverError {
                 Label(error, systemImage: "exclamationmark.triangle.fill")
                     .font(.system(size: 11))
                     .foregroundStyle(.red)
                     .padding(.horizontal, 6)
             }
+        }
+    }
+
+    // MARK: App mode
+
+    private var appCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Image(systemName: "arrow.left.arrow.right")
+                    .foregroundStyle(.secondary)
+                Text("localhost:")
+                    .foregroundStyle(.secondary)
+                TextField("3000", value: $model.appPort, format: .number.grouping(.never))
+                    .textFieldStyle(.roundedBorder)
+                    .frame(width: 70)
+                Spacer()
+            }
+            .font(.system(size: 13, weight: .medium).monospaced())
+
+            HStack(spacing: 6) {
+                Circle().fill(appColor).frame(width: 7, height: 7)
+                Text(appStatus)
+            }
+            .font(.system(size: 11))
+            .foregroundStyle(.secondary)
+
+            Text("Every request goes to your app, which sees Host: localhost (the public host is in X-Forwarded-Host).")
+                .font(.system(size: 10))
+                .foregroundStyle(.tertiary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 10).fill(Color.primary.opacity(0.04)))
+    }
+
+    private var appColor: Color {
+        switch model.appListening {
+        case true?: .green
+        case false?: .orange
+        case nil: .secondary
+        }
+    }
+
+    private var appStatus: String {
+        switch model.appListening {
+        case true?: "Your app is running"
+        case false?: "Nothing is running on port \(model.appPort) yet"
+        case nil: "Checking…"
         }
     }
 
@@ -409,7 +475,18 @@ private struct MainPage: View {
 
     private var recentSection: some View {
         VStack(alignment: .leading, spacing: 6) {
-            SectionHeading(title: "Recent", detail: nil)
+            HStack(alignment: .firstTextBaseline) {
+                SectionHeading(title: "Recent", detail: nil)
+                Spacer()
+                Button("Clear") {
+                    withAnimation(.easeOut(duration: 0.15)) { model.clearRecent() }
+                }
+                .buttonStyle(.plain)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(.secondary)
+                .padding(.trailing, 6)
+                .help("Forget recently shared items")
+            }
             VStack(spacing: 2) {
                 ForEach(model.recent, id: \.self) { url in
                     ItemRow(url: url, subtitle: subtitle(for: url), dimmed: true, onAdd: { model.add([url]) })
@@ -505,6 +582,36 @@ private struct SettingsPage: View {
                         SectionHeading(title: "Serving")
                         Toggle("Show dotfiles in listings", isOn: $model.showHidden)
                             .padding(.horizontal, 6)
+                        Toggle("Serve index.html instead of a listing", isOn: $model.useIndex)
+                            .padding(.horizontal, 6)
+                        Text("Folders with an index.html show it as a page. When only one folder is shared, it becomes the whole site at /, so static sites work as is.")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(.horizontal, 6)
+                    }
+
+                    VStack(alignment: .leading, spacing: 8) {
+                        SectionHeading(title: "App")
+                        Toggle("Launch tmp at login", isOn: $model.launchAtLogin)
+                            .padding(.horizontal, 6)
+                        if model.loginItemNeedsApproval {
+                            HStack(spacing: 4) {
+                                Text("Needs your OK in Login Items.")
+                                Button("Open") { SMAppService.openSystemSettingsLoginItems() }
+                                    .buttonStyle(.plain)
+                                    .foregroundStyle(accent)
+                            }
+                            .font(.system(size: 11))
+                            .foregroundStyle(.orange)
+                            .padding(.horizontal, 6)
+                        }
+                        if let error = model.loginItemError {
+                            Text(error)
+                                .font(.system(size: 11))
+                                .foregroundStyle(.red)
+                                .padding(.horizontal, 6)
+                        }
                     }
 
 

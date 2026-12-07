@@ -2,9 +2,9 @@ import Foundation
 import Network
 
 /// A deliberately small HTTP/1.1 server on Network.framework: one request per
-/// connection (Connection: close), GET/HEAD only, files streamed from disk.
-/// That is all cloudflared needs from its origin, and it keeps the app free of
-/// third-party dependencies.
+/// connection (Connection: close), files streamed from disk, or the whole
+/// connection piped through to an app on a local port. That is all cloudflared
+/// needs from its origin, and it keeps the app free of third-party dependencies.
 
 struct HTTPRequest: Sendable {
     let method: String
@@ -17,6 +17,8 @@ struct HTTPRequest: Sendable {
 enum HTTPBody: Sendable {
     case data(Data)
     case file(path: String, offset: UInt64, length: UInt64)
+    /// Hand the request to the app on localhost:port and pipe its answer back.
+    case proxy(port: UInt16)
 }
 
 struct HTTPResponse: Sendable {
@@ -138,6 +140,7 @@ private final class Session: @unchecked Sendable {
 
     // Activity reporting
     private let id = UUID()
+    private var queue: DispatchQueue?
     private var reporting = false // a .started went out, so a .finished must follow
     private var sent: UInt64 = 0
     private var lastProgress = Date.distantPast
@@ -151,10 +154,13 @@ private final class Session: @unchecked Sendable {
     }
 
     func start(on queue: DispatchQueue) {
+        self.queue = queue
         // The client hanging up mid-download shows up here.
         conn.stateUpdateHandler = { [self] state in
             switch state {
-            case .failed, .cancelled: report(completed: false)
+            case .failed, .cancelled:
+                report(completed: false)
+                upstream?.cancel()
             default: break
             }
         }
@@ -171,7 +177,7 @@ private final class Session: @unchecked Sendable {
             if let data { buffer.append(data) }
             if let end = buffer.range(of: Data("\r\n\r\n".utf8)) {
                 gotHead = true
-                handle(head: buffer[..<end.lowerBound])
+                handle(head: buffer[..<end.lowerBound], rest: Data(buffer[end.upperBound...]))
                 return
             }
             if error != nil || isComplete || buffer.count > Self.maxHead {
@@ -182,12 +188,16 @@ private final class Session: @unchecked Sendable {
         }
     }
 
-    private func handle(head: Data) {
+    private func handle(head: Data, rest: Data) {
         guard let request = Self.parse(head) else {
             write(.text(400, "bad request"), headOnly: false)
             return
         }
         let response = server.respond(to: request)
+        if case .proxy(let port) = response.body {
+            proxy(request, head: head, rest: rest, port: port)
+            return
+        }
         announce(request, response, headOnly: request.method == "HEAD")
         write(response, headOnly: request.method == "HEAD")
     }
@@ -197,6 +207,8 @@ private final class Session: @unchecked Sendable {
         switch response.body {
         case .data(let d):
             bodyLength = UInt64(d.count)
+        case .proxy:
+            break
         case .file(_, let offset, let n):
             bodyLength = n
             rangeStart = offset
@@ -204,11 +216,7 @@ private final class Session: @unchecked Sendable {
             let range = response.headers.first { $0.0 == "Content-Range" }?.1
             fileSize = range.flatMap { $0.split(separator: "/").last }.flatMap { UInt64($0) } ?? n
         }
-        var remote: String?
-        if case .hostPort(let host, _) = conn.endpoint {
-            // Drop any interface scope, e.g. "fe80::1%en0".
-            remote = "\(host)".split(separator: "%").first.map(String.init)
-        }
+        let remote = remoteHost // any interface scope ("fe80::1%en0") dropped
         reporting = true
         server.monitor(.started(RequestStart(
             id: id, date: Date(), request: request, remoteHost: remote,
@@ -255,6 +263,7 @@ private final class Session: @unchecked Sendable {
         switch response.body {
         case .data(let d): length = UInt64(d.count)
         case .file(_, _, let n): length = n
+        case .proxy: return // never written this way
         }
 
         var head = "HTTP/1.1 \(response.status) \(Self.reason(response.status))\r\n"
@@ -281,6 +290,8 @@ private final class Session: @unchecked Sendable {
             do { try fh.seek(toOffset: offset) } catch { conn.cancel(); return }
             file = fh
             send(first) { [self] in stream(remaining: n) }
+        case .proxy:
+            break
         }
     }
 
@@ -312,6 +323,119 @@ private final class Session: @unchecked Sendable {
                   })
     }
 
+    // MARK: Proxy
+
+    private var upstream: NWConnection?
+    private var upstreamReady = false
+    private var proxied: HTTPRequest?
+    private var proxiedPort: UInt16 = 0
+    private var responseHead = Data() // the app's response head, until it's complete
+    private var responseHeadDone = false
+
+    /// Pipes this connection through to localhost:port. Only the request head
+    /// is touched (Host rewritten, Connection: close); everything after it,
+    /// both ways, is passed along as raw bytes, so request bodies, streaming
+    /// responses and WebSocket upgrades all work.
+    private func proxy(_ request: HTTPRequest, head: Data, rest: Data, port: UInt16) {
+        guard let queue, let nwPort = NWEndpoint.Port(rawValue: port) else { conn.cancel(); return }
+        proxied = request
+        proxiedPort = port
+        // "localhost" so it works whether the app listens on 127.0.0.1 or ::1.
+        let up = NWConnection(host: "localhost", port: nwPort, using: .tcp)
+        upstream = up
+        up.stateUpdateHandler = { [self] state in
+            switch state {
+            case .ready:
+                guard !upstreamReady else { return }
+                upstreamReady = true
+                up.send(content: proxyForwardHead(head, request: request, port: port) + rest,
+                        completion: .contentProcessed { _ in })
+                pumpToUpstream()
+                pumpToClient()
+            case .waiting, .failed:
+                // Connection refused shows up as .waiting: nothing listens there.
+                guard !upstreamReady else { up.cancel(); conn.cancel(); return }
+                upstreamReady = true // answer only once
+                up.cancel()
+                badGateway(request, port: port)
+            default:
+                break
+            }
+        }
+        up.start(queue: queue)
+    }
+
+
+    private func pumpToUpstream() {
+        conn.receive(minimumIncompleteLength: 1, maximumLength: 64 * 1024) { [self] data, _, done, error in
+            if let data, !data.isEmpty { upstream?.send(content: data, completion: .contentProcessed { _ in }) }
+            if done || error != nil { return }
+            pumpToUpstream()
+        }
+    }
+
+    private func pumpToClient() {
+        upstream?.receive(minimumIncompleteLength: 1, maximumLength: Self.chunk) { [self] data, _, done, error in
+            let ended = done || error != nil
+            guard let data, !data.isEmpty else {
+                if ended { endProxy() } else { pumpToClient() }
+                return
+            }
+            track(data)
+            conn.send(content: data, completion: .contentProcessed { [self] sendError in
+                if sendError != nil { upstream?.cancel(); conn.cancel(); return }
+                if ended { endProxy() } else { pumpToClient() }
+            })
+        }
+    }
+
+    /// Reads the app's status line and headers for Activity, then counts body bytes.
+    private func track(_ data: Data) {
+        guard !responseHeadDone else { countSent(data.count); return }
+        responseHead.append(data)
+        guard let end = responseHead.range(of: Data("\r\n\r\n".utf8)), let request = proxied else { return }
+        responseHeadDone = true
+        let text = String(decoding: responseHead[..<end.lowerBound], as: UTF8.self)
+        var lines = text.components(separatedBy: "\r\n")
+        let status = Int(lines.removeFirst().split(separator: " ").dropFirst().first ?? "") ?? 0
+        var headers: [String: String] = [:]
+        for line in lines {
+            guard let colon = line.firstIndex(of: ":") else { continue }
+            headers[line[..<colon].lowercased()] = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+        }
+        reporting = true
+        server.monitor(.started(RequestStart(
+            id: id, date: Date(), request: request, remoteHost: remoteHost,
+            status: status, contentType: headers["content-type"],
+            bodyLength: headers["content-length"].flatMap { UInt64($0) } ?? 0,
+            rangeStart: 0, fileSize: nil)))
+        countSent(responseHead.count - end.upperBound)
+        responseHead = Data()
+    }
+
+    private func endProxy() {
+        upstream?.cancel()
+        if !responseHeadDone, let request = proxied {
+            badGateway(request, port: proxiedPort) // the app hung up without answering
+            return
+        }
+        finish()
+    }
+
+    private func badGateway(_ request: HTTPRequest, port: UInt16) {
+        let response = HTTPResponse.html(Site.page(
+            title: "Nothing on port \(port)",
+            body: "<h1>Nothing answered on localhost:\(port)</h1><p class=\"empty\">Start your app, then reload.</p>"),
+            status: 502)
+        announce(request, response, headOnly: request.method == "HEAD")
+        write(response, headOnly: request.method == "HEAD")
+    }
+
+    private var remoteHost: String? {
+        guard case .hostPort(let host, _) = conn.endpoint else { return nil }
+        return "\(host)".split(separator: "%").first.map(String.init)
+    }
+
     private func closeFile() {
         try? file?.close()
         file = nil
@@ -333,6 +457,35 @@ func reasonPhrase(_ status: Int) -> String {
     case 405: "Method Not Allowed"
     case 416: "Range Not Satisfiable"
     case 500: "Internal Server Error"
+    case 101: "Switching Protocols"
+    case 201: "Created"
+    case 204: "No Content"
+    case 302: "Found"
+    case 307: "Temporary Redirect"
+    case 308: "Permanent Redirect"
+    case 401: "Unauthorized"
+    case 502: "Bad Gateway"
+    case 503: "Service Unavailable"
     default: "Status"
     }
+}
+
+/// The request head as sent to the app: Host rewritten to localhost, hop-by-hop
+/// headers dropped, Connection: close (except for WebSocket upgrades).
+func proxyForwardHead(_ head: Data, request: HTTPRequest, port: UInt16) -> Data {
+    var lines = String(decoding: head, as: UTF8.self).components(separatedBy: "\r\n")
+    let requestLine = lines.removeFirst()
+    let upgrade = request.header("Upgrade") != nil // WebSocket: keep Connection: Upgrade
+    var out = [requestLine, "Host: localhost:\(port)"]
+    for line in lines {
+        let key = line.prefix { $0 != ":" }.trimmingCharacters(in: .whitespaces).lowercased()
+        if key == "host" { continue }
+        if !upgrade, ["connection", "keep-alive", "proxy-connection"].contains(key) { continue }
+        out.append(line)
+    }
+    // Dev servers (Vite and friends) reject unknown Host headers, so the app
+    // sees localhost; the public host is still available here.
+    if let host = request.header("Host") { out.append("X-Forwarded-Host: \(host)") }
+    if !upgrade { out.append("Connection: close") }
+    return Data((out.joined(separator: "\r\n") + "\r\n\r\n").utf8)
 }

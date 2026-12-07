@@ -5,9 +5,11 @@ A menu bar app that puts files and folders from this Mac online at
 Cloudflare tunnel, or just to devices on the same Wi-Fi. A Swift rewrite of the Go `tmp` CLI in the repo root.
 
 ```
-make run     # build build/tmp.app (bundling your Homebrew cloudflared) and open it
-make app     # build only
-swift test   # server tests: real HTTP over a spare port, via curl
+make run      # build build/tmp.app (bundling your Homebrew cloudflared) and open it
+make app      # build only
+make install  # build, copy to /Applications/tmp.app and open it
+make icon     # redraw AppIcon.icns after editing scripts/make-icon.swift
+swift test    # server tests: real HTTP over spare ports, via curl
 ```
 
 ## How it fits together
@@ -37,6 +39,20 @@ swift test   # server tests: real HTTP over a spare port, via curl
   folders and never follows a symlink out of one.
 - **`Keychain.swift`**: the tunnel token, stored in the login Keychain.
 
+## What it shares
+
+The **Files | App** switch in the panel:
+
+- **Files**: the shared list. The top level lists every item. With *Serve
+  index.html instead of a listing* (Settings), folders with an `index.html`
+  show it, and a single shared folder becomes the whole site at `/`, so
+  static sites with absolute links work.
+- **App**: everything is forwarded to an app on `localhost:<port>` (the CLI's
+  `tmp 3000`). After the request head, bytes are piped both ways, so request
+  bodies, streaming and WebSockets work. The app sees `Host: localhost:<port>`
+  (dev servers like Vite reject unknown hosts); the public host is in
+  `X-Forwarded-Host`. The panel shows whether anything is listening.
+
 ## Three ways to go live
 
 Pick one in the status card, then flip the switch:
@@ -57,9 +73,11 @@ passed to cloudflared through the environment, so it never shows in `ps`.
 The app is signed ad hoc, so after each rebuild macOS may ask once whether
 tmp can read its Keychain item: choose **Always Allow**.
 
+**Launch at login** is in Settings. Install first (`make install`) so the
+login item points at `/Applications/tmp.app` rather than a build folder.
+
 ## Not done yet
 
-- Reverse proxy to a local port (`tmp 3000` in the CLI)
-- `--index` (serve index.html instead of a listing)
-- Launch at login, app icon, proper signing/notarisation
+- Proper signing/notarisation (would end the Keychain and firewall prompts
+  after each rebuild)
 - Universal (Intel) build: the bundled cloudflared is Homebrew's arm64 binary

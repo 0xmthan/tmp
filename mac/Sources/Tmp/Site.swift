@@ -14,10 +14,13 @@ struct Site: Sendable {
 
     let items: [Item]
     let showHidden: Bool
+    /// Folders with an index.html show it instead of a listing, and a single
+    /// shared folder is served at "/" itself, so ordinary static sites work.
+    let useIndex: Bool
 
     /// Items that no longer exist are skipped. Two items with the same name get
     /// " 2", " 3"… so each has its own URL.
-    init(urls: [URL], showHidden: Bool) {
+    init(urls: [URL], showHidden: Bool, useIndex: Bool = false) {
         var items: [Item] = []
         var used = Set<String>()
         for url in urls {
@@ -30,6 +33,7 @@ struct Site: Sendable {
         }
         self.items = items
         self.showHidden = showHidden
+        self.useIndex = useIndex
     }
 
     private static func unique(_ name: String, in used: Set<String>) -> String {
@@ -63,9 +67,18 @@ struct Site: Sendable {
             if c == ".." { _ = comps.popLast() } else { comps.append(String(c)) }
         }
 
-        guard let first = comps.first else { return topListing() }
-        guard let item = items.first(where: { $0.name == first }) else { return .text(404, "not found") }
-        let rest = Array(comps.dropFirst())
+        // Which shared item the path is in, and the part of the path inside it.
+        let item: Item
+        let rest: [String]
+        if useIndex, items.count == 1, items[0].isDir {
+            item = items[0] // the one shared folder *is* the site
+            rest = comps
+        } else {
+            guard let first = comps.first else { return topListing() }
+            guard let match = items.first(where: { $0.name == first }) else { return .text(404, "not found") }
+            item = match
+            rest = Array(comps.dropFirst())
+        }
 
         if !item.isDir {
             guard rest.isEmpty else { return .text(404, "not found") }
@@ -101,7 +114,16 @@ struct Site: Sendable {
             return HTTPResponse(status: 301, headers: [("Location", location)])
         }
 
-        return listing(dir: real, root: item.real, urlPath: "/" + comps.joined(separator: "/") + "/")
+        if useIndex {
+            let index = (real as NSString).appendingPathComponent("index.html")
+            var indexIsDir: ObjCBool = false
+            if FileManager.default.fileExists(atPath: index, isDirectory: &indexIsDir), !indexIsDir.boolValue {
+                return file(index, name: "index.html", req)
+            }
+        }
+
+        let urlPath = comps.isEmpty ? "/" : "/" + comps.joined(separator: "/") + "/"
+        return listing(dir: real, root: item.real, urlPath: urlPath, parent: !comps.isEmpty)
     }
 
     // MARK: Files
@@ -181,7 +203,7 @@ struct Site: Sendable {
     }
 
     /// A folder inside a shared folder.
-    private func listing(dir: String, root: String, urlPath: String) -> HTTPResponse {
+    private func listing(dir: String, root: String, urlPath: String, parent: Bool) -> HTTPResponse {
         guard let names = try? FileManager.default.contentsOfDirectory(atPath: dir) else {
             return .text(500, "cannot read directory")
         }
@@ -201,7 +223,7 @@ struct Site: Sendable {
             if $0.isDir != $1.isDir { return $0.isDir }
             return $0.name.localizedStandardCompare($1.name) == .orderedAscending
         }
-        return render(entries, urlPath: urlPath, parent: true, empty: "This directory is empty.")
+        return render(entries, urlPath: urlPath, parent: parent, empty: "This directory is empty.")
     }
 
     private func render(_ entries: [Entry], urlPath: String, parent: Bool, empty: String) -> HTTPResponse {
