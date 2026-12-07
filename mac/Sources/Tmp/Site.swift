@@ -118,7 +118,7 @@ struct Site: Sendable {
         if kind == "audio" || kind == "video" {
             // One URL, two bodies (player page or raw bytes): keep shared
             // caches out of it and tell the browser what the choice depends on.
-            headers.append(("Cache-Control", "private"))
+            headers.append(("Cache-Control", "no-store"))
             headers.append(("Vary", "Sec-Fetch-Dest"))
             if req.header("Sec-Fetch-Dest") == "document" {
                 var r = HTTPResponse.html(playerPage(name: name, video: kind == "video"))

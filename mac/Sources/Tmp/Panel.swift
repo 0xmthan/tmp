@@ -5,14 +5,21 @@ import UniformTypeIdentifiers
 /// The popover under the menu bar icon.
 struct Panel: View {
     @Bindable var model: AppModel
-    @State private var showSettings = false
+    @State private var page = Page.main
+
+    enum Page { case main, settings, activity }
 
     var body: some View {
         Group {
-            if showSettings {
-                SettingsPage(model: model) { showSettings = false }
-            } else {
-                MainPage(model: model) { showSettings = true }
+            switch page {
+            case .main:
+                MainPage(model: model,
+                         openSettings: { page = .settings },
+                         openActivity: { page = .activity })
+            case .settings:
+                SettingsPage(model: model) { page = .main }
+            case .activity:
+                ActivityPage(model: model) { page = .main }
             }
         }
         .frame(width: 340, height: 480)
@@ -34,6 +41,7 @@ let accent = Color(red: 0.55, green: 0.36, blue: 0.96)
 private struct MainPage: View {
     @Bindable var model: AppModel
     let openSettings: () -> Void
+    let openActivity: () -> Void
     @State private var dropHover = false
     @State private var copied = false
     @State private var qr: QRTarget?
@@ -73,6 +81,13 @@ private struct MainPage: View {
             Text("tmp")
                 .font(.system(size: 15, weight: .bold))
             Spacer()
+            PinToggle(pinned: $model.pinned)
+            HeaderIcon(systemName: "waveform.path.ecg", help: "Activity: who's getting what", action: openActivity)
+                .overlay(alignment: .topTrailing) {
+                    if model.activity.contains(where: { $0.state == .active }) {
+                        Circle().fill(.green).frame(width: 7, height: 7).offset(x: -4, y: 4)
+                    }
+                }
             HeaderIcon(systemName: "gearshape", help: "Settings", action: openSettings)
             HeaderIcon(systemName: "power", help: "Quit tmp") { NSApplication.shared.terminate(nil) }
         }
@@ -175,6 +190,21 @@ private struct MainPage: View {
                 Button("Settings", action: openSettings)
                     .buttonStyle(.plain)
                     .foregroundStyle(accent)
+            }
+            .font(.system(size: 11))
+            .foregroundStyle(.secondary)
+        case .live:
+            HStack(spacing: 4) {
+                Text(detailText)
+                Spacer()
+                Button(action: openActivity) {
+                    HStack(spacing: 2) {
+                        Text("Activity")
+                        Image(systemName: "chevron.right").font(.system(size: 8, weight: .bold))
+                    }
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(accent)
             }
             .font(.system(size: 11))
             .foregroundStyle(.secondary)
@@ -510,6 +540,30 @@ private struct SettingsPage: View {
 }
 
 // MARK: - Pieces
+
+/// Keeps the panel open while you work elsewhere. Tilted pin when off,
+/// upright and filled in the accent colour when on.
+private struct PinToggle: View {
+    @Binding var pinned: Bool
+    @State private var hover = false
+
+    var body: some View {
+        Button {
+            withAnimation(.spring(duration: 0.25)) { pinned.toggle() }
+        } label: {
+            Image(systemName: pinned ? "pin.fill" : "pin")
+                .font(.system(size: 14, weight: .medium))
+                .rotationEffect(.degrees(pinned ? 0 : 45))
+                .foregroundStyle(pinned ? accent : (hover ? .primary : .secondary))
+                .frame(width: 28, height: 28)
+                .background(Circle().fill(pinned ? accent.opacity(0.15) : (hover ? Color.primary.opacity(0.08) : .clear)))
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .help(pinned ? "Unpin: close when clicking elsewhere" : "Pin: keep this open until you click the menu bar icon")
+        .onHover { hover = $0 }
+    }
+}
 
 private struct HeaderIcon: View {
     let systemName: String

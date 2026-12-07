@@ -37,12 +37,12 @@ struct ServerTests {
 
     /// Serves `site` on a random high port for the duration of `body`.
     func withServer(_ site: Site, _ body: (UInt16) throws -> Void) throws {
-        let port = UInt16.random(in: 40000...48000)
-        let server = try HTTPServer(port: port, handler: { site.respond($0) }, onRequest: { _, _ in })
+                let server = try HTTPServer(port: 0, handler: { site.respond($0) }, monitor: { _ in })
         let ready = DispatchSemaphore(value: 0)
         server.start { if case .ready = $0 { ready.signal() } }
         #expect(ready.wait(timeout: .now() + 5) == .success)
         defer { server.stop() }
+        let port = try #require(server.boundPort)
         try body(port)
     }
 
@@ -192,6 +192,14 @@ struct ServerTests {
             #expect(r.status == 200)
             #expect(r.body.contains("Nothing is shared right now."))
             #expect(get(port, "/anything").status == 404)
+        }
+    }
+
+    @Test func nothingIsCacheable() throws {
+        try withServer(Site(urls: [root], showHidden: false)) { port in
+            for path in ["/", "/root/", "/root/a.txt", "/root/link.mp3", "/nope"] {
+                #expect(get(port, path).headers["cache-control"] == "no-store", "\(path)")
+            }
         }
     }
 

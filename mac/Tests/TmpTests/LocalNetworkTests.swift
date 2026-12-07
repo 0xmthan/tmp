@@ -18,13 +18,33 @@ struct LocalNetworkTests {
     }
 
     func serve(lan: Bool, _ body: (UInt16) -> Void) throws {
-        let port = UInt16.random(in: 48001...52000)
-        let server = try HTTPServer(port: port, lan: lan, handler: { _ in .text(200, "ok") }, onRequest: { _, _ in })
+                let server = try HTTPServer(port: 0, lan: lan, handler: { _ in .text(200, "ok") }, monitor: { _ in })
         let ready = DispatchSemaphore(value: 0)
         server.start { if case .ready = $0 { ready.signal() } }
         #expect(ready.wait(timeout: .now() + 5) == .success)
         defer { server.stop() }
+        let port = try #require(server.boundPort)
         body(port)
+    }
+
+    /// The address the socket is bound to, straight from lsof: unlike a
+    /// connection attempt, this can't be confused by the firewall.
+    func boundAddress(_ port: UInt16) -> String {
+        let p = Process()
+        p.executableURL = URL(filePath: "/usr/sbin/lsof")
+        p.arguments = ["-nP", "-a", "-p", "\(getpid())", "-iTCP:\(port)", "-sTCP:LISTEN", "-Fn"]
+        let pipe = Pipe()
+        p.standardOutput = pipe
+        try! p.run()
+        let out = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        p.waitUntilExit()
+        // "-Fn" prints the address on lines starting with "n".
+        return out.split(separator: "\n").first { $0.hasPrefix("n") }.map { String($0.dropFirst()) } ?? ""
+    }
+
+    @Test func boundToLoopbackUnlessLAN() throws {
+        try serve(lan: false) { port in #expect(boundAddress(port) == "127.0.0.1:\(port)") }
+        try serve(lan: true) { port in #expect(boundAddress(port) == "*:\(port)") }
     }
 
     @Test func loopbackOnlyByDefault() throws {

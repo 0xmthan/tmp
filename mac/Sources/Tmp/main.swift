@@ -21,6 +21,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSDr
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.mainMenu = Self.editMenu()
+        Cloudflared.stopOrphans()
+        handleQuitSignals()
         popover.behavior = .transient // closes when you click anywhere else
         popover.animates = true
         popover.contentViewController = NSHostingController(rootView: Panel(model: model))
@@ -37,6 +39,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSDr
         statusItem.button?.window?.registerForDraggedTypes([.fileURL])
         statusItem.button?.window?.delegate = self
 
+        model.onPinChange = { [weak self] pinned in
+            // .applicationDefined: only we close it (icon click), not outside clicks.
+            self?.popover.behavior = pinned ? .applicationDefined : .transient
+        }
         model.onStatusChange = { [weak self] in self?.updateIcon() }
         updateIcon()
     }
@@ -62,6 +68,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSDr
         editItem.submenu = edit
         main.addItem(editItem)
         return main
+    }
+
+    /// `kill`/`pkill` (and so `make run`) send SIGTERM, which would end the app
+    /// without applicationWillTerminate: cloudflared left running, activity
+    /// unsaved. Turn those signals into a normal quit instead.
+    private var signalSources: [DispatchSourceSignal] = []
+
+    private func handleQuitSignals() {
+        for sig in [SIGTERM, SIGINT] {
+            signal(sig, SIG_IGN)
+            let source = DispatchSource.makeSignalSource(signal: sig, queue: .main)
+            source.setEventHandler { NSApp.terminate(nil) }
+            source.resume()
+            signalSources.append(source)
+        }
     }
 
     func applicationWillTerminate(_ notification: Notification) {

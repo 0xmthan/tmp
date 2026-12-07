@@ -38,6 +38,8 @@ final class AppModel {
     private(set) var tunnel: TunnelState = .off { didSet { onStatusChange?() } }
     private(set) var serverError: String?
     private(set) var requests = 0
+    /// Every request, oldest first (capped). Kept in memory only.
+    private(set) var activity: [RequestLog] = []
     private(set) var hasToken = Keychain.token() != nil
     /// Set while sharing on the local network if the macOS firewall is on.
     private(set) var firewallOn = false
@@ -59,6 +61,11 @@ final class AppModel {
     /// Lets the status item redraw its icon.
     @ObservationIgnored var onStatusChange: (() -> Void)?
 
+    /// Pinned: the panel stays open when you click elsewhere, until you click
+    /// the menu bar icon (or unpin).
+    var pinned = false { didSet { onPinChange?(pinned) } }
+    @ObservationIgnored var onPinChange: ((Bool) -> Void)?
+
     @ObservationIgnored private let defaults = UserDefaults.standard
     @ObservationIgnored private var server: HTTPServer?
     @ObservationIgnored private var process: Process?
@@ -73,6 +80,7 @@ final class AppModel {
         showHidden = defaults.bool(forKey: "showHidden")
         recent = Self.load("recent", from: defaults)
         items = Self.load("items", from: defaults)
+        activity = ActivityStore.load()
         applySite()
     }
 
@@ -155,8 +163,8 @@ final class AppModel {
         serverError = nil
         let srv: HTTPServer
         do {
-            srv = try HTTPServer(port: Self.port, lan: lan, handler: currentHandler) { [weak self] _, _ in
-                Task { @MainActor in self?.requests += 1 }
+            srv = try HTTPServer(port: Self.port, lan: lan, handler: currentHandler) { [weak self] event in
+                Task { @MainActor in self?.record(event) }
             }
         } catch {
             serverError = "Cannot listen on port \(Self.port): \(error.localizedDescription)"
@@ -179,6 +187,62 @@ final class AppModel {
                 }
             }
         }
+    }
+
+    // MARK: Activity
+
+    private static let activityLimit = 500
+
+    private func record(_ event: ServerEvent) {
+        switch event {
+        case .started(let start):
+            requests += 1
+            activity.append(RequestLog(start))
+            if activity.count > Self.activityLimit {
+                activity.removeFirst(activity.count - Self.activityLimit)
+            }
+            scheduleSave()
+        case .progress(let id, let sent):
+            update(id) { $0.sent = sent }
+        case .finished(let id, let sent, let completed):
+            update(id) {
+                $0.sent = sent
+                $0.state = completed ? .done : .stopped
+                $0.endDate = Date()
+            }
+            scheduleSave()
+        }
+    }
+
+    @ObservationIgnored private var saveTask: Task<Void, Never>?
+
+    /// Writes the log a moment after things settle, not on every request.
+    private func scheduleSave() {
+        guard saveTask == nil else { return }
+        saveTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(2))
+            guard let self else { return }
+            saveTask = nil
+            let snapshot = activity
+            await Task.detached(priority: .utility) { try? ActivityStore.save(snapshot) }.value
+        }
+    }
+
+    private func saveNow() {
+        saveTask?.cancel()
+        saveTask = nil
+        try? ActivityStore.save(activity)
+    }
+
+    /// Recent requests sit at the end, so search backwards.
+    private func update(_ id: UUID, _ change: (inout RequestLog) -> Void) {
+        guard let i = activity.lastIndex(where: { $0.id == id }) else { return }
+        change(&activity[i])
+    }
+
+    func clearActivity() {
+        activity.removeAll { $0.state != .active }
+        saveNow()
     }
 
     private func listenerChanged(_ state: NWListener.State) {
@@ -316,6 +380,7 @@ final class AppModel {
 
     /// Called at quit: cloudflared would outlive the app otherwise.
     func shutdown() {
+        saveNow()
         server?.stop()
         guard let p = process, p.isRunning else { return }
         stopping = true

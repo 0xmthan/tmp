@@ -25,4 +25,32 @@ enum Cloudflared {
             return out.split(separator: "\n").first.map(String.init)
         }.value
     }
+
+    /// Stops copies of this app's own cloudflared that outlived their tmp (a
+    /// crash or force-quit): their parent is gone, so they've been handed to
+    /// launchd (pid 1). Left running they keep the tunnel up while tmp shows
+    /// Offline. A cloudflared you run yourself is a different binary and is
+    /// never touched. Returns how many were stopped.
+    @discardableResult
+    static func stopOrphans() -> Int {
+        guard let path = executableURL?.path else { return 0 }
+        let ps = Process()
+        ps.executableURL = URL(filePath: "/bin/ps")
+        ps.arguments = ["-axo", "pid=,ppid=,command="]
+        let pipe = Pipe()
+        ps.standardOutput = pipe
+        guard (try? ps.run()) != nil else { return 0 }
+        let out = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        ps.waitUntilExit()
+
+        var stopped = 0
+        for line in out.split(separator: "\n") {
+            let fields = line.split(separator: " ", maxSplits: 2, omittingEmptySubsequences: true)
+            guard fields.count == 3, let pid = Int32(fields[0]), fields[1] == "1",
+                  fields[2].hasPrefix(path + " ")
+            else { continue }
+            if kill(pid, SIGTERM) == 0 { stopped += 1 }
+        }
+        return stopped
+    }
 }

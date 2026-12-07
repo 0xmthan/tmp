@@ -37,6 +37,32 @@ struct HTTPResponse: Sendable {
     }
 }
 
+/// What the server reports about each request, for the activity monitor.
+enum ServerEvent: Sendable {
+    /// The response has been chosen and is about to be sent.
+    case started(RequestStart)
+    /// Body bytes handed to the network so far (reported a few times a second).
+    case progress(UUID, sent: UInt64)
+    /// Done: `completed` is false if the client went away or it failed midway.
+    case finished(UUID, sent: UInt64, completed: Bool)
+}
+
+struct RequestStart: Sendable {
+    let id: UUID
+    let date: Date
+    let request: HTTPRequest
+    /// The peer's address: 127.0.0.1 for the tunnel, the device's IP on the LAN.
+    let remoteHost: String?
+    let status: Int
+    let contentType: String?
+    /// Body bytes this response will send (0 for HEAD).
+    let bodyLength: UInt64
+    /// Where in the file the body starts (non-zero for range requests).
+    let rangeStart: UInt64
+    /// Size of the whole file, when the body is a file.
+    let fileSize: UInt64?
+}
+
 final class HTTPServer: @unchecked Sendable {
     typealias Handler = @Sendable (HTTPRequest) -> HTTPResponse
 
@@ -44,7 +70,7 @@ final class HTTPServer: @unchecked Sendable {
     private let listener: NWListener
     private let lock = NSLock()
     private var _handler: Handler
-    private let onRequest: @Sendable (HTTPRequest, Int) -> Void
+    fileprivate let monitor: @Sendable (ServerEvent) -> Void
 
     /// Swapped when the exposed folder changes; the listener keeps running.
     var handler: Handler {
@@ -55,14 +81,21 @@ final class HTTPServer: @unchecked Sendable {
     /// Listens on loopback only (the tunnel is the one way in), unless `lan`
     /// is set, when other devices on the local network can connect too.
     init(port: UInt16, lan: Bool = false, handler: @escaping Handler,
-         onRequest: @escaping @Sendable (HTTPRequest, Int) -> Void) throws {
+         monitor: @escaping @Sendable (ServerEvent) -> Void) throws {
         let params = NWParameters.tcp
-        if !lan { params.requiredInterfaceType = .loopback }
         params.allowLocalEndpointReuse = true
-        guard let nwPort = NWEndpoint.Port(rawValue: port) else { throw POSIXError(.EINVAL) }
-        listener = try NWListener(using: params, on: nwPort)
+        // Port 0 lets the system pick a free one (tests); see `boundPort`.
+        guard let nwPort = port == 0 ? .any : NWEndpoint.Port(rawValue: port) else { throw POSIXError(.EINVAL) }
+        if lan {
+            listener = try NWListener(using: params, on: nwPort)
+        } else {
+            // Bind the socket to 127.0.0.1 itself. (requiredInterfaceType =
+            // .loopback still binds every interface, `*:port` in lsof.)
+            params.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: nwPort)
+            listener = try NWListener(using: params)
+        }
         _handler = handler
-        self.onRequest = onRequest
+        self.monitor = monitor
     }
 
     func start(onState: @escaping @Sendable (NWListener.State) -> Void) {
@@ -73,6 +106,9 @@ final class HTTPServer: @unchecked Sendable {
         }
         listener.start(queue: queue)
     }
+
+    /// The port actually listened on, once ready.
+    var boundPort: UInt16? { listener.port?.rawValue }
 
     func stop() { listener.cancel() }
 
@@ -87,9 +123,7 @@ final class HTTPServer: @unchecked Sendable {
     }
 
     fileprivate func respond(to request: HTTPRequest) -> HTTPResponse {
-        let response = handler(request)
-        onRequest(request, response.status)
-        return response
+        handler(request)
     }
 }
 
@@ -102,6 +136,12 @@ private final class Session: @unchecked Sendable {
     private var gotHead = false
     private var file: FileHandle?
 
+    // Activity reporting
+    private let id = UUID()
+    private var reporting = false // a .started went out, so a .finished must follow
+    private var sent: UInt64 = 0
+    private var lastProgress = Date.distantPast
+
     private static let maxHead = 64 * 1024
     private static let chunk = 256 * 1024
 
@@ -111,6 +151,13 @@ private final class Session: @unchecked Sendable {
     }
 
     func start(on queue: DispatchQueue) {
+        // The client hanging up mid-download shows up here.
+        conn.stateUpdateHandler = { [self] state in
+            switch state {
+            case .failed, .cancelled: report(completed: false)
+            default: break
+            }
+        }
         conn.start(queue: queue)
         // Drop clients that never finish sending a request head.
         queue.asyncAfter(deadline: .now() + 10) { [self] in
@@ -141,7 +188,50 @@ private final class Session: @unchecked Sendable {
             return
         }
         let response = server.respond(to: request)
+        announce(request, response, headOnly: request.method == "HEAD")
         write(response, headOnly: request.method == "HEAD")
+    }
+
+    private func announce(_ request: HTTPRequest, _ response: HTTPResponse, headOnly: Bool) {
+        var bodyLength: UInt64 = 0, rangeStart: UInt64 = 0, fileSize: UInt64?
+        switch response.body {
+        case .data(let d):
+            bodyLength = UInt64(d.count)
+        case .file(_, let offset, let n):
+            bodyLength = n
+            rangeStart = offset
+            // "bytes 0-99/1234" -> 1234; a full response is the whole file.
+            let range = response.headers.first { $0.0 == "Content-Range" }?.1
+            fileSize = range.flatMap { $0.split(separator: "/").last }.flatMap { UInt64($0) } ?? n
+        }
+        var remote: String?
+        if case .hostPort(let host, _) = conn.endpoint {
+            // Drop any interface scope, e.g. "fe80::1%en0".
+            remote = "\(host)".split(separator: "%").first.map(String.init)
+        }
+        reporting = true
+        server.monitor(.started(RequestStart(
+            id: id, date: Date(), request: request, remoteHost: remote,
+            status: response.status,
+            contentType: response.headers.first { $0.0 == "Content-Type" }?.1,
+            bodyLength: headOnly ? 0 : bodyLength,
+            rangeStart: rangeStart, fileSize: fileSize)))
+    }
+
+    private func countSent(_ n: Int) {
+        sent += UInt64(n)
+        let now = Date()
+        if reporting, now.timeIntervalSince(lastProgress) > 0.25 {
+            lastProgress = now
+            server.monitor(.progress(id, sent: sent))
+        }
+    }
+
+    /// Sends the one .finished for a request; later calls do nothing.
+    private func report(completed: Bool) {
+        guard reporting else { return }
+        reporting = false
+        server.monitor(.finished(id, sent: sent, completed: completed))
     }
 
     private static func parse(_ head: Data) -> HTTPRequest? {
@@ -169,6 +259,12 @@ private final class Session: @unchecked Sendable {
 
         var head = "HTTP/1.1 \(response.status) \(Self.reason(response.status))\r\n"
         for (k, v) in response.headers { head += "\(k): \(v)\r\n" }
+        // Nothing is ever cached: not by Cloudflare (which would keep serving a
+        // file after it's removed, and hide requests from Activity) and not by
+        // browsers.
+        if !response.headers.contains(where: { $0.0.lowercased() == "cache-control" }) {
+            head += "Cache-Control: no-store\r\n"
+        }
         head += "Content-Length: \(length)\r\nConnection: close\r\n\r\n"
 
         var first = Data(head.utf8)
@@ -179,7 +275,7 @@ private final class Session: @unchecked Sendable {
         switch response.body {
         case .data(let d):
             first.append(d)
-            send(first, then: finish)
+            send(first, body: d.count, then: finish)
         case .file(let path, let offset, let n):
             guard let fh = FileHandle(forReadingAtPath: path) else { conn.cancel(); return }
             do { try fh.seek(toOffset: offset) } catch { conn.cancel(); return }
@@ -196,19 +292,24 @@ private final class Session: @unchecked Sendable {
             conn.cancel()
             return
         }
-        send(data) { [self] in stream(remaining: remaining - UInt64(data.count)) }
+        send(data, body: data.count) { [self] in stream(remaining: remaining - UInt64(data.count)) }
     }
 
-    private func send(_ data: Data, then next: @escaping @Sendable () -> Void) {
+    /// `body` is how many of these bytes are response body, for progress.
+    private func send(_ data: Data, body: Int = 0, then next: @escaping @Sendable () -> Void) {
         conn.send(content: data, completion: .contentProcessed { [self] error in
             if error != nil { closeFile(); conn.cancel(); return }
+            countSent(body)
             next()
         })
     }
 
     private func finish() {
         conn.send(content: nil, contentContext: .finalMessage, isComplete: true,
-                  completion: .contentProcessed { [self] _ in conn.cancel() })
+                  completion: .contentProcessed { [self] _ in
+                      report(completed: true)
+                      conn.cancel()
+                  })
     }
 
     private func closeFile() {
@@ -216,18 +317,22 @@ private final class Session: @unchecked Sendable {
         file = nil
     }
 
-    private static func reason(_ status: Int) -> String {
-        switch status {
-        case 200: "OK"
-        case 206: "Partial Content"
-        case 301: "Moved Permanently"
-        case 400: "Bad Request"
-        case 403: "Forbidden"
-        case 404: "Not Found"
-        case 405: "Method Not Allowed"
-        case 416: "Range Not Satisfiable"
-        case 500: "Internal Server Error"
-        default: "Status"
-        }
+    private static func reason(_ status: Int) -> String { reasonPhrase(status) }
+}
+
+/// The standard name for a status code ("OK", "Not Found"…).
+func reasonPhrase(_ status: Int) -> String {
+    switch status {
+    case 200: "OK"
+    case 206: "Partial Content"
+    case 301: "Moved Permanently"
+    case 304: "Not Modified"
+    case 400: "Bad Request"
+    case 403: "Forbidden"
+    case 404: "Not Found"
+    case 405: "Method Not Allowed"
+    case 416: "Range Not Satisfiable"
+    case 500: "Internal Server Error"
+    default: "Status"
     }
 }

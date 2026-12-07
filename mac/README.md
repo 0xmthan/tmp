@@ -22,6 +22,11 @@ swift test   # server tests: real HTTP over a spare port, via curl
   QR codes for each shared item's link.
 - **`AppModel.swift`**: state, the local server on port 28080, and the
   `cloudflared` process (started by the switch, killed on quit).
+- **`Activity.swift`**, **`ActivityPage.swift`**: the activity monitor. Each
+  request's visitor (IP, country and Cloudflare data centre from the tunnel's
+  `CF-*` headers), browser/device from the User-Agent, what they got, and live
+  progress or how far into the file they got before stopping. In memory only,
+  last 500 requests.
 - **`LocalNetwork.swift`**: this Mac's Wi-Fi/Ethernet address, for Local
   network mode.
 - **`HTTPServer.swift`**: a small dependency-free HTTP/1.1 server on
