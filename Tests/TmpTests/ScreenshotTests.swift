@@ -51,7 +51,8 @@ struct ScreenshotTests {
 
         let model = AppModel()
         model.cloudflaredVersion = "2026.11.2"
-        model.showcase(home: home, items: [deck, poster, song, assets], recent: [cover, build],
+        model.showcase(home: home, items: [deck, poster, song, assets], privateItems: [deck, assets],
+                       recent: [cover, build],
                        url: URL(string: "https://tmp.mthan.dev")!,
                        activity: sampleActivity(), version: "0.1.0")
         return model

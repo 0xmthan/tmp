@@ -5,9 +5,9 @@ import AppKit
 /// installing stays a click on the release page.
 @MainActor @Observable
 final class Updates {
-    static let repo = "0xmthan/tmp"
-    static let repoURL = URL(string: "https://github.com/\(repo)")!
-    static let releasesURL = URL(string: "https://github.com/\(repo)/releases")!
+    nonisolated static let repo = "0xmthan/tmp"
+    nonisolated static let repoURL = URL(string: "https://github.com/\(repo)")!
+    nonisolated static let releasesURL = URL(string: "https://github.com/\(repo)/releases")!
 
     enum State: Equatable {
         case idle

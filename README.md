@@ -19,6 +19,10 @@ with an `index.html` can be served as a whole static site.
 **A local port.** Switch to Port and everything is forwarded to
 `localhost:<port>`, like a dev server, WebSockets and streaming included.
 
+**Private links.** New shares aren't listed at your domain, so nobody can
+find them by visiting it. Each one gets its own link with a long random code
+in it; flip the lock to list it publicly instead.
+
 **Three ways online.** Your own domain through a named Cloudflare tunnel, a
 quick `*.trycloudflare.com` link with no setup, or only your local network.
 
@@ -26,6 +30,8 @@ quick `*.trycloudflare.com` link with no setup, or only your local network.
 open, launch at login, and get told when a new release is out.
 
 <br clear="right" />
+
+&nbsp;
 
 <img src="docs/activity.png" alt="The Activity page: an iPhone in Turkey 42% through a download, and a likely bot from the US probing for .env" align="right" width="300" />
 
@@ -44,6 +50,8 @@ or how far they got before they stopped.
 (`~/Library/Application Support/dev.mthan.tmp`), and *Clear* wipes them.
 
 <br clear="right" />
+
+&nbsp;
 
 ## Install
 

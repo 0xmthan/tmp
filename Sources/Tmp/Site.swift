@@ -1,8 +1,10 @@
 import Foundation
 import UniformTypeIdentifiers
 
-/// What the HTTP server hands out: a top-level listing of every shared file
-/// and folder (even when there's just one), with folders browsable below it.
+/// What the HTTP server hands out: a top-level listing of every public shared
+/// file and folder (even when there's just one), with folders browsable below
+/// it. Private items are left out of the listing and their names don't work at
+/// the top level: they're only at /<token>/<name>, with a long random token.
 /// Built to sit behind a public tunnel: it hides dotfiles inside shared folders
 /// (anywhere in the path) and never follows a symlink out of a shared folder.
 struct Site: Sendable {
@@ -10,6 +12,8 @@ struct Site: Sendable {
         let name: String // the name it's listed and linked under
         let real: String // resolved path on disk
         let isDir: Bool
+        /// Set for a private item: its link is /<token>/<name>.
+        let token: String?
     }
 
     let items: [Item]
@@ -19,8 +23,9 @@ struct Site: Sendable {
     let useIndex: Bool
 
     /// Items that no longer exist are skipped. Two items with the same name get
-    /// " 2", " 3"… so each has its own URL.
-    init(urls: [URL], showHidden: Bool, useIndex: Bool = false) {
+    /// " 2", " 3"… so each has its own URL. `tokens` maps a private item's path
+    /// to its token.
+    init(urls: [URL], tokens: [String: String] = [:], showHidden: Bool, useIndex: Bool = false) {
         var items: [Item] = []
         var used = Set<String>()
         for url in urls {
@@ -29,7 +34,8 @@ struct Site: Sendable {
             guard FileManager.default.fileExists(atPath: real, isDirectory: &isDir) else { continue }
             let name = Self.unique(url.lastPathComponent, in: used)
             used.insert(name)
-            items.append(Item(name: name, real: real, isDir: isDir.boolValue))
+            items.append(Item(name: name, real: real, isDir: isDir.boolValue,
+                              token: tokens[url.path(percentEncoded: false)]))
         }
         self.items = items
         self.showHidden = showHidden
@@ -48,6 +54,17 @@ struct Site: Sendable {
     }
 
     func respond(_ req: HTTPRequest) -> HTTPResponse {
+        let response = route(req)
+        // Browsers ask for /favicon.ico on their own; unless something shared
+        // answers there, it's the app icon.
+        if response.status == 404, req.target.prefix(while: { $0 != "?" }) == "/favicon.ico",
+           let icon = Favicon.response {
+            return icon
+        }
+        return response
+    }
+
+    private func route(_ req: HTTPRequest) -> HTTPResponse {
         guard req.method == "GET" || req.method == "HEAD" else {
             var r = HTTPResponse.text(405, "method not allowed")
             r.headers.append(("Allow", "GET, HEAD"))
@@ -67,18 +84,53 @@ struct Site: Sendable {
             if c == ".." { _ = comps.popLast() } else { comps.append(String(c)) }
         }
 
-        // Which shared item the path is in, and the part of the path inside it.
+        // Which shared item the path is in, the part of the path inside it, and
+        // how many leading segments name the item ("/name" 1, "/token/name" 2).
         let item: Item
         let rest: [String]
-        if useIndex, items.count == 1, items[0].isDir {
+        let prefix: Int
+        if useIndex, items.count == 1, items[0].isDir, items[0].token == nil {
             item = items[0] // the one shared folder *is* the site
             rest = comps
+            prefix = 0
         } else {
             guard let first = comps.first else { return topListing() }
-            guard let match = items.first(where: { $0.name == first }) else { return .text(404, "not found") }
-            item = match
-            rest = Array(comps.dropFirst())
+            if let match = items.first(where: { $0.token != nil && $0.token == first }) {
+                // "/token" alone leads on to "/token/name".
+                guard comps.count >= 2 else {
+                    let location = "/" + [first, match.name].map(escapeSegment).joined(separator: "/")
+                        + (match.isDir ? "/" : "")
+                    return Self.privately(HTTPResponse(status: 302, headers: [("Location", location)]))
+                }
+                guard comps[1] == match.name else { return .text(404, "not found") }
+                item = match
+                rest = Array(comps.dropFirst(2))
+                prefix = 2
+            } else {
+                // Private items don't answer to their bare name.
+                guard let match = items.first(where: { $0.token == nil && $0.name == first }) else {
+                    return .text(404, "not found")
+                }
+                item = match
+                rest = Array(comps.dropFirst())
+                prefix = 1
+            }
         }
+        let response = serve(item, rest: rest, comps: comps, prefix: prefix, rawPath: rawPath, req)
+        return item.token == nil ? response : Self.privately(response)
+    }
+
+    /// Keeps a private link private: browsers don't pass it on to sites it
+    /// links to, and search engines don't index it.
+    private static func privately(_ response: HTTPResponse) -> HTTPResponse {
+        var r = response
+        r.headers.append(("Referrer-Policy", "no-referrer"))
+        r.headers.append(("X-Robots-Tag", "noindex, nofollow"))
+        return r
+    }
+
+    private func serve(_ item: Item, rest: [String], comps: [String], prefix: Int, rawPath: String,
+                       _ req: HTTPRequest) -> HTTPResponse {
 
         if !item.isDir {
             guard rest.isEmpty else { return .text(404, "not found") }
@@ -123,7 +175,10 @@ struct Site: Sendable {
         }
 
         let urlPath = comps.isEmpty ? "/" : "/" + comps.joined(separator: "/") + "/"
-        return listing(dir: real, root: item.real, urlPath: urlPath, parent: !comps.isEmpty)
+        // "Go up" from a public item's top leads to the listing; a private
+        // item's top has nowhere to go.
+        let parent = item.token == nil ? !comps.isEmpty : comps.count > prefix
+        return listing(dir: real, root: item.real, urlPath: urlPath, parent: parent)
     }
 
     // MARK: Files
@@ -198,6 +253,7 @@ struct Site: Sendable {
 
     /// "/": every shared item, in the order they were added.
     private func topListing() -> HTTPResponse {
+        let items = items.filter { $0.token == nil }
         let entries = items.compactMap { Self.entry(name: $0.name, real: $0.real, isDir: $0.isDir) }
         return render(entries, urlPath: "/", parent: false, empty: "Nothing is shared right now.")
     }
@@ -251,6 +307,7 @@ struct Site: Sendable {
             }
             body += "</tbody></table>"
         }
+        body += #"<footer>Shared with <a href=""# + Updates.repoURL.absoluteString + #"" rel="noopener">tmp</a></footer>"#
         return .html(Self.page(title: urlPath, body: body))
     }
 
@@ -345,6 +402,7 @@ extension Site {
         <meta charset="utf-8">
         <meta name="viewport" content="width=device-width, initial-scale=1">
         <title>\(escapeHTML(title))</title>
+        \(Favicon.linkTag)
         <style>
           :root { color-scheme: light dark; --fg:#1a1a1a; --dim:#6b7280; --bg:#fbfbfa; --line:#e6e4e0; --accent:#2563eb; }
           @media (prefers-color-scheme: dark) {
@@ -365,6 +423,7 @@ extension Site {
           a { color:var(--accent); text-decoration:none; }
           a:hover { text-decoration:underline; }
           .empty { color:var(--dim); padding:2rem 0; }
+          footer { margin-top:2.5rem; color:var(--dim); font-size:.75rem; }
         </style>
         <main>
         \(body)
@@ -381,6 +440,7 @@ extension Site {
         <meta charset="utf-8">
         <meta name="viewport" content="width=device-width, initial-scale=1">
         <title>\(escapeHTML(name))</title>
+        \(Favicon.linkTag)
         <style>
           :root { color-scheme: light dark; --fg:#1a1a1a; --bg:#fbfbfa; }
           @media (prefers-color-scheme: dark) { :root { --fg:#e8e6e3; --bg:#1c1c1a; } }

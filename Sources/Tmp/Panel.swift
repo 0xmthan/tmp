@@ -313,15 +313,25 @@ private struct MainPage: View {
             } else {
                 VStack(spacing: 2) {
                     ForEach(model.items, id: \.self) { url in
+                        let isPrivate = model.token(for: url) != nil
                         ItemRow(url: url,
                                 subtitle: subtitle(for: url),
+                                isPrivate: isPrivate,
+                                onCopy: link(for: url).map { link in { copyString(link.absoluteString) } },
                                 onQR: link(for: url).map { link in { qr = QRTarget(title: url.lastPathComponent, url: link) } },
+                                onTogglePrivate: { model.setPrivate(url, !isPrivate) },
                                 onRemove: { model.remove(url) })
                             .contextMenu {
                                 Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
                                 if let link = link(for: url) {
                                     Button("Copy Link") { copyString(link.absoluteString) }
                                     Button("Show QR Code") { qr = QRTarget(title: url.lastPathComponent, url: link) }
+                                }
+                                if isPrivate {
+                                    Button("Make Public (list at the domain)") { model.setPrivate(url, false) }
+                                    Button("New Private Link (old one stops working)") { model.setPrivate(url, true) }
+                                } else {
+                                    Button("Make Private") { model.setPrivate(url, true) }
                                 }
                                 Button("Remove") { model.remove(url) }
                             }
@@ -403,9 +413,11 @@ private struct MainPage: View {
         return kind(of: url) == "folder" ? "Folder · \(trimmed)" : trimmed
     }
 
-    /// The item's own URL on the live site, e.g. https://tmp.mthan.dev/song.mp3
+    /// The item's own URL on the live site, e.g. https://tmp.mthan.dev/song.mp3,
+    /// or https://tmp.mthan.dev/<token>/song.mp3 when it's private.
     private func link(for url: URL) -> URL? {
-        guard let base = model.publicURL else { return nil }
+        guard var base = model.publicURL else { return nil }
+        if let token = model.token(for: url) { base = base.appending(path: token, directoryHint: .isDirectory) }
         let isDir = kind(of: url) == "folder"
         return base.appending(path: url.lastPathComponent, directoryHint: isDir ? .isDirectory : .notDirectory)
     }
@@ -653,6 +665,13 @@ private struct SettingsPage: View {
 
                     VStack(alignment: .leading, spacing: 8) {
                         SectionHeading(title: "Serving")
+                        Toggle("New shares get a private link", isOn: $model.privateByDefault)
+                            .padding(.horizontal, 6)
+                        Text("Private items aren't listed at the domain, so nobody can find them by visiting it. They're only at their own link, which has a long random code in it. Use the lock on a row to switch.")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(.horizontal, 6)
                         Toggle("Show dotfiles in listings", isOn: $model.showHidden)
                             .padding(.horizontal, 6)
                         Toggle("Serve index.html instead of a listing", isOn: $model.useIndex)
@@ -808,21 +827,34 @@ struct ItemRow: View {
     let url: URL
     let subtitle: String
     var dimmed = false
+    /// nil for rows where it doesn't apply (recent).
+    var isPrivate: Bool? = nil
+    var onCopy: (() -> Void)? = nil
     var onQR: (() -> Void)? = nil
+    var onTogglePrivate: (() -> Void)? = nil
     var onRemove: (() -> Void)? = nil
     var onAdd: (() -> Void)? = nil
     @State private var hover = false
+    @State private var copied = false
 
     var body: some View {
         HStack(spacing: 10) {
             Thumbnail(url: url, size: CGSize(width: 32, height: 32))
                 .opacity(dimmed ? 0.7 : 1)
             VStack(alignment: .leading, spacing: 1) {
-                Text(url.lastPathComponent)
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(dimmed ? .secondary : .primary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
+                HStack(spacing: 4) {
+                    Text(url.lastPathComponent)
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(dimmed ? .secondary : .primary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    if isPrivate == true {
+                        Image(systemName: "lock.fill")
+                            .font(.system(size: 9, weight: .semibold))
+                            .foregroundStyle(accent)
+                            .help("Private: not listed at the domain, only at its own link")
+                    }
+                }
                 Text(subtitle)
                     .font(.system(size: 11))
                     .foregroundStyle(.tertiary)
@@ -831,7 +863,23 @@ struct ItemRow: View {
             }
             Spacer(minLength: 0)
             HStack(spacing: 2) {
+                if let onCopy {
+                    RowIcon(systemName: copied ? "checkmark" : "link", help: "Copy link") {
+                        onCopy()
+                        copied = true
+                        Task {
+                            try? await Task.sleep(for: .seconds(1.5))
+                            copied = false
+                        }
+                    }
+                }
                 if let onQR { RowIcon(systemName: "qrcode", help: "Show QR code", action: onQR) }
+                if let onTogglePrivate, let isPrivate {
+                    RowIcon(systemName: isPrivate ? "lock.fill" : "lock.open",
+                            help: isPrivate ? "Private. Click to list it at the domain"
+                                            : "Listed at the domain. Click to give it a private link",
+                            action: onTogglePrivate)
+                }
                 if let onAdd { RowIcon(systemName: "plus.circle", help: "Share again", action: onAdd) }
                 if let onRemove { RowIcon(systemName: "xmark", help: "Remove", action: onRemove) }
             }

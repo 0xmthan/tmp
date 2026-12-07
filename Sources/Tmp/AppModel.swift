@@ -77,6 +77,13 @@ final class AppModel {
             applySite()
         }
     }
+    /// New shares get a private link instead of being listed at the domain.
+    var privateByDefault: Bool {
+        didSet { defaults.set(privateByDefault, forKey: "privateByDefault") }
+    }
+    /// Private items' tokens, by path: their links are /<token>/<name>, and
+    /// they're left out of the listing at the domain.
+    private(set) var tokens: [String: String] = [:]
     var source: Source {
         didSet {
             defaults.set(source.rawValue, forKey: "source")
@@ -118,6 +125,8 @@ final class AppModel {
         hostname = defaults.string(forKey: "hostname") ?? "tmp.mthan.dev"
         showHidden = defaults.bool(forKey: "showHidden")
         useIndex = defaults.bool(forKey: "useIndex")
+        privateByDefault = defaults.object(forKey: "privateByDefault") as? Bool ?? true
+        tokens = defaults.dictionary(forKey: "tokens") as? [String: String] ?? [:]
         source = Source(rawValue: defaults.string(forKey: "source") ?? "") ?? .files
         let port = defaults.integer(forKey: "targetPort")
         targetPort = (1...65535).contains(port) ? port : 3000
@@ -148,6 +157,9 @@ final class AppModel {
         guard !new.isEmpty else { return }
         source = .files // adding files means you want to share files
         items += new
+        if privateByDefault {
+            for url in new { tokens[url.path(percentEncoded: false)] = Self.newToken() }
+        }
         recent.removeAll { new.contains($0) }
         saveLists()
         applySite()
@@ -156,6 +168,7 @@ final class AppModel {
 
     func remove(_ url: URL) {
         items.removeAll { $0 == url }
+        tokens[url.path(percentEncoded: false)] = nil
         remember(url)
         applySite()
     }
@@ -168,14 +181,35 @@ final class AppModel {
     func removeAll() {
         for url in items.reversed() { remember(url) }
         items = []
+        tokens = [:]
         applySite()
+    }
+
+    // MARK: Private links
+
+    func token(for url: URL) -> String? { tokens[url.path(percentEncoded: false)] }
+
+    /// Private: a new token, so any earlier private link stops working.
+    /// Public: listed at the domain under its name.
+    func setPrivate(_ url: URL, _ on: Bool) {
+        tokens[url.path(percentEncoded: false)] = on ? Self.newToken() : nil
+        saveLists()
+        applySite()
+    }
+
+    /// 22 random letters and digits (about 131 bits): far too many to guess.
+    /// SystemRandomNumberGenerator is the system's secure generator.
+    nonisolated static func newToken() -> String {
+        let alphabet = Array("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789")
+        var rng = SystemRandomNumberGenerator()
+        return String((0..<22).map { _ in alphabet.randomElement(using: &rng)! })
     }
 
     /// Rebuilds what the server answers with: the shared list, or the app.
     private func applySite() {
         switch source {
         case .files:
-            let site = Site(urls: items, showHidden: showHidden, useIndex: useIndex)
+            let site = Site(urls: items, tokens: tokens, showHidden: showHidden, useIndex: useIndex)
             currentHandler = { site.respond($0) }
         case .port:
             let port = UInt16(clamping: targetPort)
@@ -263,6 +297,7 @@ final class AppModel {
     private func saveLists() {
         defaults.set(items.map { $0.path(percentEncoded: false) }, forKey: "items")
         defaults.set(recent.map { $0.path(percentEncoded: false) }, forKey: "recent")
+        defaults.set(tokens, forKey: "tokens")
     }
 
     // MARK: HTTP server
@@ -590,8 +625,10 @@ extension AppModel {
     #if DEBUG
     /// Fills the panel with sample files, a live link and some visitors, for
     /// the README screenshots (Tests/TmpTests/ScreenshotTests.swift).
-    func showcase(home: URL, items: [URL], recent: [URL], url: URL, activity: [RequestLog], version: String) {
+    func showcase(home: URL, items: [URL], privateItems: [URL], recent: [URL], url: URL,
+                  activity: [RequestLog], version: String) {
         displayHome = home.path(percentEncoded: false)
+        tokens = Dictionary(uniqueKeysWithValues: privateItems.map { ($0.path(percentEncoded: false), Self.newToken()) })
         updates.current = version
         self.items = items
         self.recent = recent
