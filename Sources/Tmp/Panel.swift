@@ -8,7 +8,7 @@ struct Panel: View {
     @Bindable var model: AppModel
     @State private var page: Page
 
-    enum Page { case main, settings, activity }
+    enum Page: Equatable { case main, settings, activity, license(License) }
 
     /// A visitor to show opened on the Activity page (README screenshots).
     private let openVisitor: String?
@@ -29,9 +29,11 @@ struct Panel: View {
                          openSettings: { page = .settings },
                          openActivity: { page = .activity })
             case .settings:
-                SettingsPage(model: model)
+                SettingsPage(model: model, openLicense: { page = .license($0) })
             case .activity:
                 ActivityPage(model: model, openVisitor: openVisitor)
+            case let .license(license):
+                LicensePage(license: license, back: { page = .settings })
             }
         }
         .frame(width: 340, height: 580)
@@ -570,7 +572,7 @@ private struct TopBar: View {
                         Circle().fill(.green).frame(width: 7, height: 7).offset(x: -4, y: 4)
                     }
                 }
-            HeaderIcon(systemName: "gearshape", help: "Settings", active: page == .settings) { toggle(.settings) }
+            HeaderIcon(systemName: "gearshape", help: "Settings", active: page.isSettings) { toggle(.settings) }
             HeaderIcon(systemName: "power", help: "Quit tmp") { NSApplication.shared.terminate(nil) }
         }
         .padding(.leading, 18)
@@ -580,6 +582,15 @@ private struct TopBar: View {
 
     private func toggle(_ target: Panel.Page) {
         page = page == target ? .main : target
+    }
+}
+
+extension Panel.Page {
+    var isSettings: Bool {
+        switch self {
+        case .settings, .license: true
+        default: false
+        }
     }
 }
 
@@ -625,6 +636,7 @@ private struct UpdateRow: View {
 
 private struct SettingsPage: View {
     @Bindable var model: AppModel
+    let openLicense: (License) -> Void
     @State private var token = ""
 
     var body: some View {
@@ -725,6 +737,7 @@ private struct SettingsPage: View {
                         }
                         .font(.system(size: 11))
                         .foregroundStyle(.tertiary)
+                        LicenseLinks(open: openLicense)
                     }
                     .frame(maxWidth: .infinity)
                     .padding(.top, 8)
@@ -950,5 +963,94 @@ private struct StatusDot: View {
             }
         }
         .frame(width: 14, height: 14)
+    }
+}
+
+struct License: Hashable {
+    let name: String, kind: String, url: URL
+
+    /// Empty under `swift run`.
+    static let bundled = [("tmp", "MIT", "LICENSE"), ("cloudflared", "Apache-2.0", "cloudflared-LICENSE")]
+        .compactMap { name, kind, file in
+            Bundle.main.url(forResource: file, withExtension: nil).map { License(name: name, kind: kind, url: $0) }
+        }
+
+    /// Paragraphs unwrapped so they flow to the panel's width.
+    var text: String {
+        guard let raw = try? String(contentsOf: url, encoding: .utf8) else {
+            return "Couldn't read \(url.lastPathComponent)."
+        }
+        return raw.components(separatedBy: "\n\n")
+            .map { $0.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.joined(separator: " ") }
+            .filter { !$0.isEmpty }
+            .joined(separator: "\n\n")
+    }
+}
+
+private struct LicenseLinks: View {
+    let open: (License) -> Void
+
+    var body: some View {
+        if !License.bundled.isEmpty {
+            HStack(spacing: 4) {
+                Image(systemName: "doc.text")
+                Text("Licenses:")
+                ForEach(Array(License.bundled.enumerated()), id: \.offset) { index, license in
+                    if index > 0 { Text("·") }
+                    Button("\(license.name) (\(license.kind))") { open(license) }
+                        .buttonStyle(.plain)
+                        .underline()
+                        .help("Show the \(license.name) license")
+                }
+            }
+            .font(.system(size: 11))
+            .foregroundStyle(.tertiary)
+        }
+    }
+}
+
+// MARK: - License page
+
+private struct LicensePage: View {
+    let license: License
+    let back: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 8) {
+                Button(action: back) {
+                    Image(systemName: "chevron.left")
+                        .font(.system(size: 13, weight: .semibold))
+                        .frame(width: 22, height: 22)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(accent)
+                .help("Back to Settings")
+                Text(license.name)
+                    .font(.system(size: 17, weight: .bold))
+                Text(license.kind)
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(Capsule().fill(Color.primary.opacity(0.08)))
+            }
+            .frame(height: 28)
+            .padding(.horizontal, 12)
+            .padding(.top, 2)
+            .padding(.bottom, 12)
+
+            Divider().opacity(0.5)
+
+            ScrollView {
+                Text(license.text)
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(14)
+            }
+        }
     }
 }

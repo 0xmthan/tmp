@@ -55,9 +55,12 @@ or how far they got before they stopped.
 
 ## Install
 
-Download the latest `tmp.app` from [Releases](https://github.com/0xmthan/tmp/releases),
-move it to Applications and open it. It needs macOS 14 or later on Apple
+Download `tmp-<version>.dmg` from the latest [release](https://github.com/0xmthan/tmp/releases/latest),
+open it and drag tmp into Applications. It needs macOS 14 or later on Apple
 silicon.
+
+tmp isn't notarized by Apple, so macOS blocks the first launch: open System
+Settings › Privacy & Security, scroll down and click **Open Anyway**.
 
 Or build it yourself (needs Xcode's command line tools and
 `brew install cloudflared`):
@@ -97,6 +100,7 @@ shared folder.
 ```
 make run      # build build/tmp.app (bundling your Homebrew cloudflared) and open it
 make app      # build only
+make dmg      # build the installer DMG
 make icon     # redraw AppIcon.icns after editing scripts/make-icon.swift
 swift test    # server tests: real HTTP over spare ports, via curl
 ```
@@ -106,13 +110,16 @@ can read its Keychain item: choose **Always Allow**. Install before turning on
 **Launch at login**, so the login item points at `/Applications/tmp.app`
 rather than a build folder.
 
-To release: raise `CFBundleShortVersionString` in `Info.plist`, `make app`,
-zip `build/tmp.app` and attach it to a GitHub release tagged `v<version>`. The
-app checks the latest release at launch and once a day.
+`make dmg` builds the installer, `build/tmp-<version>.dmg` (needs
+`brew install uv`).
+
+To release: raise `CFBundleShortVersionString` in `Info.plist`, commit, then
+tag and push (`git tag v0.2.0 && git push origin v0.2.0`). The release
+workflow tests, builds the DMG and publishes it as a GitHub release. The app
+checks the latest release at launch and once a day.
 
 ## License
 
 MIT, see [LICENSE](LICENSE). tmp bundles
 [cloudflared](https://github.com/cloudflare/cloudflared), which is Apache-2.0
-([its license](licenses/cloudflared-LICENSE)); `make app` copies both licenses
-into `tmp.app/Contents/Resources`.
+([its license](licenses/cloudflared-LICENSE)).

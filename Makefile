@@ -1,8 +1,10 @@
 APP := build/tmp.app
 # cloudflared to ship inside the app; override with `make CLOUDFLARED=/path/to/it`.
 CLOUDFLARED ?= $(shell command -v cloudflared)
+VERSION := $(shell /usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' Info.plist)
+DMG := build/tmp-$(VERSION).dmg
 
-.PHONY: app run install icon screenshots clean
+.PHONY: app dmg run install icon screenshots clean
 app: AppIcon.icns
 	@test -n "$(CLOUDFLARED)" || { echo "cloudflared not found: brew install cloudflared"; exit 1; }
 	swift build -c release
@@ -16,6 +18,15 @@ app: AppIcon.icns
 	cp licenses/cloudflared-LICENSE $(APP)/Contents/Resources/cloudflared-LICENSE
 	codesign --force --sign - $(APP)/Contents/Helpers/cloudflared
 	codesign --force --sign - $(APP)
+
+# Needs uv (brew install uv).
+dmg: app
+	swift scripts/make-dmg-background.swift build/dmg-background.png 1
+	swift scripts/make-dmg-background.swift build/dmg-background@2x.png 2
+	tiffutil -cathidpicheck build/dmg-background.png build/dmg-background@2x.png -out build/dmg-background.tiff
+	rm -f $(DMG)
+	uvx dmgbuild -s scripts/dmg-settings.py -D app=$(APP) -D background=build/dmg-background.tiff tmp $(DMG)
+	@echo "built $(DMG)"
 
 run: app
 	-pkill -x Tmp
